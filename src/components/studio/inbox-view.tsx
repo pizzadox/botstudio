@@ -426,13 +426,15 @@ const MessageBubble = memo(function MessageBubble({ m }: { m: ChatMessage }) {
       <div
         className={cn(
           'max-w-[85%] space-y-0.5 rounded-2xl px-3.5 py-2 text-sm leading-snug sm:max-w-[75%]',
-          // IMP-28-FEC: user — primary-tint стекло (читаемее нейтрального и отличимо от бот-пузыря),
-          // операторский bg-primary не тронут, бот — стеклянный пузырь вместо border bg-card
+          // IMP-28-FEC: user — primary-tint (читаемее нейтрального и отличимо от бот-пузыря),
+          // операторский bg-primary не тронут;
+          // IMP-33-09: бот — border bg-card/85 dark:bg-card/90 вместо стекла (blur-фри,
+          // прецедент IMP-28-FEB): история грузится без капа — сотни пузырей = сотни blur-слоёв
           m.role === 'user'
             ? 'rounded-bl-md border border-primary/20 bg-primary/10 dark:border-primary/30 dark:bg-primary/15'
             : isOperator
               ? 'rounded-br-md bg-primary text-primary-foreground'
-              : 'rounded-br-md glass'
+              : 'rounded-br-md border bg-card/85 dark:bg-card/90'
         )}
       >
         {isOperator && (

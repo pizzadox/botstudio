@@ -312,8 +312,10 @@ const ComplaintCard = memo(function ComplaintCard({
   }, [complaint.address, complaint.areaLkCode]);
 
   return (
-    // IMP-28-FEC: карточка обращения — стекло с hover-подъёмом (glass-hover)
-    <article className="glass glass-hover rounded-2xl p-3 sm:p-4">
+    // IMP-33-07: карточка — blur-фри полупрозрачность (border bg-card/85 dark:bg-card/90,
+    // прецедент IMP-28-FEB): стекло снято (N карточек = N blur-слоёв), glass-hover оставлен
+    // — он без blur (transition+translateY)
+    <article className="border bg-card/85 dark:bg-card/90 glass-hover rounded-2xl p-3 sm:p-4">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
         <span className="text-sm font-bold tabular-nums">№{complaint.number}</span>
         <Badge
@@ -836,41 +838,47 @@ export default function ComplaintsView({
   };
 
   /** Оптимистичная смена статуса с откатом при ошибке (паттерн togglePin из inbox-view) */
-  const changeStatus = async (complaint: ComplaintDto, status: string) => {
-    if (savingId || status === complaint.status) return;
-    const prevStatus = complaint.status;
-    setItems((list) => list.map((c) => (c.id === complaint.id ? { ...c, status } : c)));
-    setCounts((cnt) => {
-      const from = complaintCountKey(prevStatus);
-      const to = complaintCountKey(status);
-      if (from === to) return cnt;
-      return { ...cnt, [from]: Math.max(0, cnt[from] - 1), [to]: cnt[to] + 1 };
-    });
-    setSavingId(complaint.id);
-    try {
-      const d = await api<{ item: ComplaintDto }>(`/api/bots/${botId}/complaints/${complaint.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      });
-      setItems((list) => list.map((c) => (c.id === complaint.id ? d.item : c)));
-    } catch (e) {
-      // Откат: статус и счётчики
-      setItems((list) => list.map((c) => (c.id === complaint.id ? { ...c, status: prevStatus } : c)));
+  // IMP-33-07: useCallback — стабильная ссылка для memo-карточек (deps: botId, savingId,
+  // toast — между сохранениями/поллингом идентичность не меняется; сигнатура совпадает
+  // с пропом onStatusChange: (complaint, status) => void)
+  const changeStatus = useCallback(
+    async (complaint: ComplaintDto, status: string) => {
+      if (savingId || status === complaint.status) return;
+      const prevStatus = complaint.status;
+      setItems((list) => list.map((c) => (c.id === complaint.id ? { ...c, status } : c)));
       setCounts((cnt) => {
-        const from = complaintCountKey(status);
-        const to = complaintCountKey(prevStatus);
+        const from = complaintCountKey(prevStatus);
+        const to = complaintCountKey(status);
         if (from === to) return cnt;
         return { ...cnt, [from]: Math.max(0, cnt[from] - 1), [to]: cnt[to] + 1 };
       });
-      toast({
-        title: 'Не удалось изменить статус',
-        description: e instanceof Error ? e.message : undefined,
-        variant: 'destructive',
-      });
-    } finally {
-      setSavingId(null);
-    }
-  };
+      setSavingId(complaint.id);
+      try {
+        const d = await api<{ item: ComplaintDto }>(`/api/bots/${botId}/complaints/${complaint.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status }),
+        });
+        setItems((list) => list.map((c) => (c.id === complaint.id ? d.item : c)));
+      } catch (e) {
+        // Откат: статус и счётчики
+        setItems((list) => list.map((c) => (c.id === complaint.id ? { ...c, status: prevStatus } : c)));
+        setCounts((cnt) => {
+          const from = complaintCountKey(status);
+          const to = complaintCountKey(prevStatus);
+          if (from === to) return cnt;
+          return { ...cnt, [from]: Math.max(0, cnt[from] - 1), [to]: cnt[to] + 1 };
+        });
+        toast({
+          title: 'Не удалось изменить статус',
+          description: e instanceof Error ? e.message : undefined,
+          variant: 'destructive',
+        });
+      } finally {
+        setSavingId(null);
+      }
+    },
+    [botId, savingId, toast]
+  );
 
   // IMP-24-FE2-04: общий оптимистичный PATCH адреса/КП с откатом (паттерн changeStatus).
   // Статус намеренно идёт через changeStatus — там дополнительно корректируются счётчики фильтров.
@@ -1196,7 +1204,9 @@ export default function ComplaintsView({
                 saving={savingId === c.id}
                 escalating={escalatingId === c.id}
                 orderNumber={orderNumbers[c.id]}
-                onStatusChange={(complaint, status) => void changeStatus(complaint, status)}
+                // IMP-33-07: стабилизированный колбэк напрямую — inline-стрелка пробивала
+                // memo всех карточек на каждом рендере родителя (каждые 8 с поллинга)
+                onStatusChange={changeStatus}
                 onShowFull={setFullItem}
                 onPatch={patchComplaint}
                 onGeocode={geocodeComplaint}

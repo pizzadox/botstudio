@@ -153,6 +153,8 @@ export default function NodeInspector({
                   <ClipboardList className="h-3.5 w-3.5" aria-hidden /> Создать заявку
                 </Label>
                 <Switch
+                  // IMP-33-01: Switch не связан с Label — aria-label = текст видимой Label
+                  aria-label="Создать заявку"
                   checked={!!d.createOrder}
                   onCheckedChange={(v) =>
                     onChange({
@@ -183,7 +185,11 @@ export default function NodeInspector({
                         })
                       }
                     >
-                      <SelectTrigger className="h-9">
+                      <SelectTrigger
+                        className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Тип заявки"
+                      >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -198,6 +204,8 @@ export default function NodeInspector({
                       <Label className="text-xs font-medium text-muted-foreground">Перем.: адрес</Label>
                       <Input
                         className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Перем.: адрес"
                         value={d.createOrder.addressVar ?? ''}
                         placeholder="address"
                         onChange={(e) =>
@@ -211,6 +219,8 @@ export default function NodeInspector({
                       <Label className="text-xs font-medium text-muted-foreground">Перем.: телефон</Label>
                       <Input
                         className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Перем.: телефон"
                         value={d.createOrder.phoneVar ?? ''}
                         placeholder="phone"
                         onChange={(e) =>
@@ -225,6 +235,8 @@ export default function NodeInspector({
                       <Label className="text-xs font-medium text-muted-foreground">Перем.: имя</Label>
                       <Input
                         className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Перем.: имя"
                         value={d.createOrder.nameVar ?? ''}
                         placeholder="name"
                         onChange={(e) =>
@@ -238,6 +250,8 @@ export default function NodeInspector({
                       <Label className="text-xs font-medium text-muted-foreground">Перем.: город</Label>
                       <Input
                         className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Перем.: город"
                         value={d.createOrder.cityVar ?? ''}
                         placeholder="city"
                         onChange={(e) =>
@@ -251,6 +265,8 @@ export default function NodeInspector({
                       <Label className="text-xs font-medium text-muted-foreground">Перем.: дата</Label>
                       <Input
                         className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Перем.: дата"
                         value={d.createOrder.dateVar ?? ''}
                         placeholder="date"
                         onChange={(e) =>
@@ -264,6 +280,8 @@ export default function NodeInspector({
                       <Label className="text-xs font-medium text-muted-foreground">Перем.: объём/состав</Label>
                       <Input
                         className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Перем.: объём/состав"
                         value={d.createOrder.sizeVar ?? ''}
                         placeholder="container"
                         onChange={(e) =>
@@ -315,6 +333,8 @@ export default function NodeInspector({
                   <MessageCircleWarning className="h-3.5 w-3.5" aria-hidden /> Создать жалобу
                 </Label>
                 <Switch
+                  // IMP-33-01: Switch не связан с Label — aria-label = текст видимой Label
+                  aria-label="Создать жалобу"
                   checked={!!d.createComplaint}
                   onCheckedChange={(v) =>
                     onChange({
@@ -338,7 +358,11 @@ export default function NodeInspector({
                         })
                       }
                     >
-                      <SelectTrigger className="h-9">
+                      <SelectTrigger
+                        className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Тип жалобы"
+                      >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -357,6 +381,8 @@ export default function NodeInspector({
                       <Label className="text-xs font-medium text-muted-foreground">Перем.: тип</Label>
                       <Input
                         className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Перем.: тип"
                         value={d.createComplaint.typeVar ?? ''}
                         placeholder="cmp_type"
                         onChange={(e) =>
@@ -370,6 +396,8 @@ export default function NodeInspector({
                       <Label className="text-xs font-medium text-muted-foreground">Перем.: описание</Label>
                       <Input
                         className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Перем.: описание"
                         value={d.createComplaint.descriptionVar ?? ''}
                         placeholder="cmp_desc"
                         onChange={(e) =>
@@ -383,6 +411,8 @@ export default function NodeInspector({
                       <Label className="text-xs font-medium text-muted-foreground">Перем.: когда</Label>
                       <Input
                         className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Перем.: когда"
                         value={d.createComplaint.whenVar ?? ''}
                         placeholder="cmp_when"
                         onChange={(e) =>
@@ -396,6 +426,8 @@ export default function NodeInspector({
                       <Label className="text-xs font-medium text-muted-foreground">Перем.: адрес</Label>
                       <Input
                         className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Перем.: адрес"
                         value={d.createComplaint.addressVar ?? ''}
                         placeholder="cmp_address"
                         onChange={(e) =>
@@ -409,6 +441,8 @@ export default function NodeInspector({
                       <Label className="text-xs font-medium text-muted-foreground">Перем.: город</Label>
                       <Input
                         className="h-9"
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Перем.: город"
                         value={d.createComplaint.cityVar ?? ''}
                         placeholder="cmp_city"
                         onChange={(e) =>
@@ -484,6 +518,8 @@ export default function NodeInspector({
                 {(d.buttons ?? []).map((b: FlowButton, i: number) => (
                   <div key={b.id} className="flex items-center gap-2">
                     <Input
+                      // IMP-33-01: поля в списке (id неуникальны) — aria-label = текст видимой Label
+                      aria-label="Кнопки (варианты ответа)"
                       value={b.text}
                       placeholder={`Кнопка ${i + 1}`}
                       onChange={(e) => {
@@ -527,6 +563,8 @@ export default function NodeInspector({
                   </Label>
                   <Input
                     className="h-9"
+                    // IMP-33-01: aria-label = текст видимой Label
+                    aria-label="Сохранить выбор кнопки в переменную"
                     placeholder="например: container"
                     value={d.saveSelection ?? ''}
                     onChange={(e) => onChange({ saveSelection: e.target.value.replace(/\s/g, '_') })}
@@ -544,6 +582,8 @@ export default function NodeInspector({
               <div className="space-y-2">
                 <Label className="text-xs font-medium">Переменная / значение</Label>
                 <Input
+                  // IMP-33-01: aria-label = текст видимой Label
+                  aria-label="Переменная / значение"
                   placeholder="имя переменной, например имя"
                   value={d.condition?.left ?? ''}
                   onChange={(e) =>
@@ -571,7 +611,10 @@ export default function NodeInspector({
                     })
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger
+                    // IMP-33-01: aria-label = текст видимой Label
+                    aria-label="Оператор"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -586,6 +629,8 @@ export default function NodeInspector({
               <div className="space-y-2">
                 <Label className="text-xs font-medium">Сравнить с</Label>
                 <Input
+                  // IMP-33-01: aria-label = текст видимой Label
+                  aria-label="Сравнить с"
                   placeholder="значение или {{переменная}}"
                   value={d.condition?.right ?? ''}
                   onChange={(e) =>
@@ -678,7 +723,10 @@ export default function NodeInspector({
                   value={d.method ?? 'GET'}
                   onValueChange={(v) => onChange({ method: v })}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger
+                    // IMP-33-01: aria-label = текст видимой Label
+                    aria-label="Метод"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

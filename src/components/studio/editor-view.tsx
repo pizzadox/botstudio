@@ -611,7 +611,9 @@ function EditorInner({
   };
 
   const saveIndicator = (
-    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+    // IMP-33-05a: live-регион — смена статуса автосохранения («Сохранено»/«Сохранение…»/«Есть
+    // изменения») анонсируется скринридером; role="status" имплицирует polite, продублирован явно
+    <div role="status" aria-live="polite" className="flex items-center gap-1.5 text-xs text-muted-foreground">
       {saveState === 'saved' && (
         <>
           <Save aria-hidden="true" className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" /> Сохранено

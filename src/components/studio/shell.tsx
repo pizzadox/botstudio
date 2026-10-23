@@ -217,6 +217,14 @@ export default function Shell({
           ? (badges?.complaints ?? 0)
           : 0;
 
+  // IMP-33-05b: мобильная кнопка nav — icon-only, aria-label перекрывает цифру бейджа из
+  // доступного имени (на десктопе кнопка с видимым текстом число озвучивает). Счётчик
+  // включаем в имя в стиле дашборд-кнопок с числом: «Заявки, новых: 2».
+  const navAriaLabel = (key: ViewKey, label: string): string => {
+    const count = badgeFor(key);
+    return count > 0 ? `${label}, новых: ${count}` : label;
+  };
+
   const moreNavItems = NAV.filter((n) => n.mobileInMore).map((n) => ({
     key: n.key,
     label: n.label,
@@ -243,7 +251,8 @@ export default function Shell({
               <Tooltip key={n.key}>
                 <TooltipTrigger asChild>
                   <button
-                    aria-label={n.label}
+                    // IMP-33-05b: имя кнопки = label + счётчик бейджа (если есть новые)
+                    aria-label={navAriaLabel(n.key, n.label)}
                     aria-current={view === n.key ? 'page' : undefined}
                     onClick={() => onViewChange(n.key)}
                     className={cn(

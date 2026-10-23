@@ -873,6 +873,9 @@ function OrdersMap({
         el.type = 'button';
         el.dataset.sig = sig;
         el.title = `Заявка №${o.number} — ${ORDER_TYPE_LABELS[o.type] ?? ''}`;
+        // IMP-33-03a: доступное имя маркера (голый номер — не имя); формулировка консистентна
+        // с соседними маркерами КП/кластеров, которые тоже ставят aria-label через setAttribute
+        el.setAttribute('aria-label', `Заявка №${o.number} на карте`);
         // Без hover:scale — масштабирование сдвигает маркер и «прыгает»;
         // подсвечиваем тенью и рамкой, размер элемента не меняется
         el.className = markerElClassName(o, o.id === selectedIdRef.current);
@@ -2192,7 +2195,8 @@ function OrderDetailDialog({
                       onValueChange={(v) => patch({ status: v }, 'Статус обновлён')}
                       disabled={saving}
                     >
-                      <SelectTrigger className="h-9 w-full">
+                      {/* IMP-33-02: видимая Label «Статус» не связана с полем (WCAG 1.3.1/3.3.2) */}
+                      <SelectTrigger className="h-9 w-full" aria-label="Статус">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -2258,8 +2262,10 @@ function OrderDetailDialog({
                   </div>
                   <div className="space-y-1">
                     <Label className="text-xs font-medium text-muted-foreground">Желаемая дата</Label>
+                    {/* IMP-33-02: видимая Label не связана с полем (WCAG 1.3.1/3.3.2) */}
                     <Input
                       className="h-9"
+                      aria-label="Желаемая дата"
                       value={wishDate}
                       placeholder="напр. завтра до 12:00 или 23.10"
                       onChange={(e) => setWishDate(e.target.value)}
@@ -2314,8 +2320,10 @@ function OrderDetailDialog({
                 <div className="space-y-1">
                   <Label className="text-xs font-medium text-muted-foreground">Исполнитель</Label>
                   <div className="flex gap-2">
+                    {/* IMP-33-02: видимая Label «Исполнитель» не связана с полем (WCAG 1.3.1/3.3.2) */}
                     <Input
                       className="h-9 min-w-0"
+                      aria-label="Исполнитель"
                       value={assignee}
                       placeholder="Бригада / водитель"
                       onChange={(e) => setAssignee(e.target.value)}
@@ -2352,7 +2360,8 @@ function OrderDetailDialog({
                       onValueChange={(v) => patch({ crewId: v === 'none' ? null : v }, 'Экипаж обновлён')}
                       disabled={saving}
                     >
-                      <SelectTrigger className="h-9 min-w-0 flex-1">
+                      {/* IMP-33-02: видимая Label «Экипаж» не связана с полем (WCAG 1.3.1/3.3.2) */}
+                      <SelectTrigger className="h-9 min-w-0 flex-1" aria-label="Экипаж">
                         <SelectValue placeholder="Не назначен" />
                       </SelectTrigger>
                       <SelectContent>
@@ -2396,7 +2405,8 @@ function OrderDetailDialog({
                       }
                       disabled={saving}
                     >
-                      <SelectTrigger className="h-9 w-full">
+                      {/* IMP-33-02: видимая Label «Город и адрес вывоза» не связана с полями (WCAG 1.3.1/3.3.2) */}
+                      <SelectTrigger className="h-9 w-full" aria-label="Город и адрес вывоза">
                         <SelectValue placeholder="Город" />
                       </SelectTrigger>
                       <SelectContent>
@@ -2408,8 +2418,10 @@ function OrderDetailDialog({
                         ))}
                       </SelectContent>
                     </Select>
+                    {/* IMP-33-02: второе поле Label «Город и адрес вывоза» */}
                     <Input
                       className="h-9"
+                      aria-label="Город и адрес вывоза"
                       value={address}
                       placeholder="Улица, дом"
                       onChange={(e) => setAddress(e.target.value)}
@@ -2610,8 +2622,10 @@ function OrderDetailDialog({
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs font-medium text-muted-foreground">Комментарий оператора</Label>
+                  {/* IMP-33-02: видимая Label «Комментарий оператора» не связана с полем (WCAG 1.3.1/3.3.2) */}
                   <Textarea
                     rows={2}
+                    aria-label="Комментарий оператора"
                     value={comment}
                     placeholder="Заметки по заявке…"
                     onChange={(e) => setComment(e.target.value)}
@@ -3501,7 +3515,8 @@ function NewOrderDialog({
             <div className="space-y-1">
               <Label className="text-xs font-medium text-muted-foreground">Тип</Label>
               <Select value={form.type} onValueChange={(v) => setForm({ ...form, type: v })}>
-                <SelectTrigger>
+                {/* IMP-33-02: видимая Label «Тип» не связана с полем (WCAG 1.3.1/3.3.2) */}
+                <SelectTrigger aria-label="Тип">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -3513,7 +3528,9 @@ function NewOrderDialog({
             </div>
             <div className="space-y-1">
               <Label className="text-xs font-medium text-muted-foreground">Телефон</Label>
+              {/* IMP-33-02: видимая Label «Телефон» не связана с полем (WCAG 1.3.1/3.3.2) */}
               <Input
+                aria-label="Телефон"
                 value={form.phone}
                 type="tel"
                 inputMode="tel"
@@ -3525,7 +3542,9 @@ function NewOrderDialog({
           </div>
           <div className="space-y-1">
             <Label className="text-xs font-medium text-muted-foreground">Клиент</Label>
+            {/* IMP-33-02: видимая Label «Клиент» не связана с полем (WCAG 1.3.1/3.3.2) */}
             <Input
+              aria-label="Клиент"
               value={form.clientName}
               placeholder="Имя клиента"
               onChange={(e) => setForm({ ...form, clientName: e.target.value })}
@@ -3538,7 +3557,8 @@ function NewOrderDialog({
                 value={form.city}
                 onValueChange={(v) => setForm({ ...form, city: v })}
               >
-                <SelectTrigger className="w-full">
+                {/* IMP-33-02: видимая Label «Город обслуживания» не связана с полем (WCAG 1.3.1/3.3.2) */}
+                <SelectTrigger className="w-full" aria-label="Город обслуживания">
                   <SelectValue placeholder="Выберите город" />
                 </SelectTrigger>
                 <SelectContent>
@@ -3557,19 +3577,25 @@ function NewOrderDialog({
               </Label>
               {form.city === OTHER_CITY ? (
                 <div className="flex flex-col gap-2">
+                  {/* IMP-33-02: Label динамическая — в ветке «Другой…» её текст «Название города» */}
                   <Input
+                    aria-label="Название города"
                     value={form.cityOther}
                     placeholder="Например: Чудово"
                     onChange={(e) => setForm({ ...form, cityOther: e.target.value })}
                   />
+                  {/* IMP-33-02: второе поле той же Label — «Улица и дом» */}
                   <Input
+                    aria-label="Улица и дом"
                     value={form.street}
                     placeholder="Улица и дом"
                     onChange={(e) => setForm({ ...form, street: e.target.value })}
                   />
                 </div>
               ) : (
+                // IMP-33-02: то же поле «Улица и дом» под немодифицированной веткой Label
                 <Input
+                  aria-label="Улица и дом"
                   value={form.street}
                   placeholder="Улица и дом"
                   onChange={(e) => setForm({ ...form, street: e.target.value })}
@@ -3580,7 +3606,9 @@ function NewOrderDialog({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <Label className="text-xs font-medium text-muted-foreground">Объём / состав</Label>
+              {/* IMP-33-02: видимая Label «Объём / состав» не связана с полем (WCAG 1.3.1/3.3.2) */}
               <Input
+                aria-label="Объём / состав"
                 value={form.size}
                 placeholder="8 м³, диван…"
                 onChange={(e) => setForm({ ...form, size: e.target.value })}
@@ -3588,7 +3616,9 @@ function NewOrderDialog({
             </div>
             <div className="space-y-1">
               <Label className="text-xs font-medium text-muted-foreground">Дата подачи</Label>
+              {/* IMP-33-02: видимая Label «Дата подачи» не связана с полем (WCAG 1.3.1/3.3.2) */}
               <Input
+                aria-label="Дата подачи"
                 value={form.wishDate}
                 placeholder="напр. завтра до 12:00 или 23.10" // IMP-24-FE1-06
                 onChange={(e) => setForm({ ...form, wishDate: e.target.value })}
@@ -3597,8 +3627,10 @@ function NewOrderDialog({
           </div>
           <div className="space-y-1">
             <Label className="text-xs font-medium text-muted-foreground">Комментарий</Label>
+            {/* IMP-33-02: видимая Label «Комментарий» не связана с полем (WCAG 1.3.1/3.3.2) */}
             <Textarea
               rows={2}
+              aria-label="Комментарий"
               value={form.comment}
               onChange={(e) => setForm({ ...form, comment: e.target.value })}
             />
@@ -3651,10 +3683,11 @@ const OrderRow = memo(
          РЯДОМ с кнопкой строки (checkbox внутри button — невалидный HTML) */
       <div
         className={cn(
-          // IMP-28-FED: стеклянная карточка + glass-hover подъём (гайд w28 §2). Хвостовой «!»
-          // у статусов new/selected обязателен: custom @utility glass объявляет шорткаты
-          // background/border и в CSS идёт позже core-утилит (проверено компиляцией globals.css).
-          'flex w-full items-center gap-1 rounded-xl glass glass-hover p-1.5 hover:bg-muted/60',
+          // IMP-33-06 (аудит 33-A2): blur-фри строка — glass снят, полупрозрачность сохранена
+          // (bg-card/85 dark:bg-card/90, прецедент flow-node.tsx IMP-28-FEB); glass-hover
+          // остался — он без blur. Класс border ОБЯЗАТЕЛЕН: хвостовые «!» у статусов
+          // new/selected переопределяют только цвет рамки и ждут базовый border-width.
+          'flex w-full items-center gap-1 rounded-xl border bg-card/85 dark:bg-card/90 glass-hover p-1.5 hover:bg-muted/60',
           order.status === 'new' && 'border-amber-300/70! dark:border-amber-500/40!',
           selected && 'border-primary/50! bg-primary/5!'
         )}
@@ -4377,7 +4410,8 @@ export default function OrdersView({
         </Tabs>
         <Select value={typeFilter} onValueChange={(v) => setTypeFilter(v as 'all' | 'waste' | 'kgm')}>
           {/* IMP-29-INT: data-[size=default] у примитива бьёт plain h-11 (специфичность) — оверрайдим тем же вариантом */}
-          <SelectTrigger className="data-[size=default]:h-11 w-[140px] sm:data-[size=default]:h-9 sm:w-[150px]">
+          {/* IMP-33-02: симметрично соседу «Фильтр по экипажу» — SelectTrigger без доступного имени */}
+          <SelectTrigger className="data-[size=default]:h-11 w-[140px] sm:data-[size=default]:h-9 sm:w-[150px]" aria-label="Фильтр по типу заявки">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

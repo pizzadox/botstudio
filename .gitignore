@@ -68,3 +68,9 @@ tool-results/
 # github-token.bak содержит PAT — GitHub push protection запрещает коммит токена в репо.
 # Бэкап живёт ТОЛЬКО локально (защита от перезаписи .env.local в рамках контейнера).
 db/secrets/github-token.bak
+
+# db-empty-guard: бэкапы ПУСТОЙ БД перед восстановлением — нулевая ценность, шум в git status
+db/custom.db.empty-bak-*
+
+# Примечание (33-INT): db/snapshots/ СОЗНАТЕЛЬНО гит-трекнуты — durable-бэкапы,
+# переживают вайпы платформы (инциденты 1-4; db-empty-guard восстанавливает users из них).

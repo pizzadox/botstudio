@@ -223,6 +223,150 @@ function EmptyState({
   );
 }
 
+/**
+ * IMP-33-10: десктоп-ветка реестра (md+) вынесена в компонент — при известном
+ * isDesktop рендерится только активная ветка, и скрытая больше не создаёт
+ * элементы строк (map по visibleAreas выполняется один раз за рендер вместо двух).
+ * className задаёт родитель: в null-режиме (SSR/первый кадр, обе ветки в DOM) —
+ * прежняя CSS-разводка «hidden md:block», в эксклюзивном — без неё (флаг
+ * matchMedia — единственный источник правды; иначе rem-брейкпоинт Tailwind
+ * мог бы разойтись с 768px и оставить список пустым).
+ */
+function AreasTable({
+  className,
+  visibleAreas,
+  sortKey,
+  sortDir,
+  onSortChange,
+}: {
+  className: string;
+  visibleAreas: AreaItem[];
+  sortKey: SortKey;
+  sortDir: SortDir;
+  onSortChange: (key: SortKey) => void;
+}) {
+  return (
+    // IMP-28-FEC: таблица — стеклянная панель (glass даёт кромку вместо border);
+    // IMP-33-08: единичная поверхность — не тронута
+    <div className={className}>
+      <table className="w-full text-sm">
+        <caption className="sr-only">
+          Контейнерные площадки MyTKO: код, адрес, координаты, обновлено
+        </caption>
+        <thead>
+          {/* IMP-28-FEC: шапка таблицы — полупрозрачный зелёный tint */}
+          <tr className="border-b bg-primary/10 text-left text-[11px] uppercase tracking-wide text-muted-foreground dark:bg-primary/15">
+            {/* IMP-27-03/IMP-32-05: сортировка серверная — lkCode, address, updatedAt */}
+            <SortableTh
+              label="Код КП"
+              active={sortKey === 'lkCode'}
+              dir={sortDir}
+              onSort={() => onSortChange('lkCode')}
+            />
+            <SortableTh
+              label="Адрес"
+              active={sortKey === 'address'}
+              dir={sortDir}
+              onSort={() => onSortChange('address')}
+            />
+            <th scope="col" className="px-4 py-2.5 font-medium">
+              Координаты
+            </th>
+            {/* IMP-32-05: «Обновлено» — дата последнего подтверждения строки в
+                реестре MyTKO; title объясняет: это момент синхронизации */}
+            <SortableTh
+              label="Обновлено"
+              active={sortKey === 'updatedAt'}
+              dir={sortDir}
+              onSort={() => onSortChange('updatedAt')}
+              title="Дата последнего подтверждения в реестре MyTKO (обновляется при синхронизации)"
+            />
+            <th scope="col" className="w-[84px] px-2 py-2.5">
+              <span className="sr-only">Показать на карте и ссылка OSM</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y">
+          {visibleAreas.map((a) => (
+            // IMP-28-FEC: строка — hover green-tint (в паре с table.tsx)
+            <tr key={a.lkCode} className="transition-colors hover:bg-primary/5 dark:hover:bg-primary/10">
+              <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs font-semibold">
+                {a.lkCode}
+              </td>
+              <td className="px-4 py-2.5">
+                {/* IMP-27-03: длинные адреса не растягивают таблицу — truncate + title */}
+                <div className="max-w-[420px] truncate" title={a.address ?? undefined}>
+                  {a.address ?? <span className="text-muted-foreground">—</span>}
+                </div>
+              </td>
+              <td className="px-4 py-2.5">
+                <CoordsCell area={a} />
+              </td>
+              {/* IMP-32-05: дата синка строки (null/невалидная — «—») */}
+              <td className="whitespace-nowrap px-4 py-2.5 text-sm">
+                {fmtUpdatedAt(a.updatedAt) ?? (
+                  <span className="text-muted-foreground">—</span>
+                )}
+              </td>
+              <td className="px-2 py-2.5 text-right">
+                {/* IMP-26-08: фокус на карте заявок (без координат — disabled) + OSM */}
+                <div className="flex items-center justify-end gap-0.5">
+                  <KpFocusButton area={a} />
+                  {a.lat != null && a.lng != null && (
+                    <OsmLink lat={a.lat} lng={a.lng} label={a.address ?? a.lkCode} />
+                  )}
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/**
+ * IMP-33-10: мобильная ветка реестра (<md) — аналогично AreasTable (см. комментарий там).
+ * IMP-33-08: карточка — blur-фри полупрозрачность (border bg-card/85 dark:bg-card/90,
+ * прецедент IMP-28-FEB): стеклянных карточек до RENDER_CAP=500 на телефоне больше нет.
+ */
+function AreasCards({
+  className,
+  visibleAreas,
+}: {
+  className: string;
+  visibleAreas: AreaItem[];
+}) {
+  return (
+    <div className={className}>
+      {visibleAreas.map((a) => (
+        <article key={a.lkCode} className="border bg-card/85 dark:bg-card/90 rounded-2xl p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-xs font-semibold">{a.lkCode}</span>
+            {/* IMP-26-08: фокус на карте заявок (без координат — disabled) + OSM */}
+            <div className="flex items-center gap-0.5">
+              <KpFocusButton area={a} />
+              {a.lat != null && a.lng != null && (
+                <OsmLink lat={a.lat} lng={a.lng} label={a.address ?? a.lkCode} />
+              )}
+            </div>
+          </div>
+          <p className="mt-1 text-sm leading-snug">
+            {a.address ?? <span className="text-muted-foreground">Адрес не указан</span>}
+          </p>
+          <div className="mt-1.5">
+            <CoordsCell area={a} />
+          </div>
+          {/* IMP-32-05: дата синка строки (null/невалидная — «—») */}
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            Обновлено: {fmtUpdatedAt(a.updatedAt) ?? '—'}
+          </p>
+        </article>
+      ))}
+    </div>
+  );
+}
+
 export default function AreasView({
   botId,
   onBack,
@@ -258,6 +402,19 @@ export default function AreasView({
   const [exporting, setExporting] = useState(false);
   // IMP-26-09: триггер принудительной перезагрузки (после синка) — стр. 1, replace
   const [reloadKey, setReloadKey] = useState(0);
+
+  // IMP-33-10: активная ветка списка — десктоп-таблица XOR мобильные карточки.
+  // null = SSR и первый клиентский кадр: рендерим ОБЕ ветки как раньше (CSS hidden/md:block
+  // разводит) — без регрессии и hydration-mismatch; после монтирования matchMedia('(min-width:768px)')
+  // задаёт активную, listener отслеживает переходы (cleanup снимает listener).
+  const [isDesktop, setIsDesktop] = useState<boolean | null>(null);
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 768px)');
+    setIsDesktop(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   // Debounce 300 мс: query → appliedQ; новый поиск всегда сбрасывает страницу
   useEffect(() => {
@@ -640,109 +797,34 @@ export default function AreasView({
                 </p>
               )}
               {/* IMP-28-FEC: таблица — стеклянная панель (glass даёт кромку вместо border) */}
-              <div className="glass hidden overflow-x-auto rounded-2xl md:block">
-                <table className="w-full text-sm">
-                  <caption className="sr-only">
-                    Контейнерные площадки MyTKO: код, адрес, координаты, обновлено
-                  </caption>
-                  <thead>
-                    {/* IMP-28-FEC: шапка таблицы — полупрозрачный зелёный tint */}
-                    <tr className="border-b bg-primary/10 text-left text-[11px] uppercase tracking-wide text-muted-foreground dark:bg-primary/15">
-                      {/* IMP-27-03/IMP-32-05: сортировка серверная — lkCode, address, updatedAt */}
-                      <SortableTh
-                        label="Код КП"
-                        active={sortKey === 'lkCode'}
-                        dir={sortDir}
-                        onSort={() => onSortChange('lkCode')}
-                      />
-                      <SortableTh
-                        label="Адрес"
-                        active={sortKey === 'address'}
-                        dir={sortDir}
-                        onSort={() => onSortChange('address')}
-                      />
-                      <th scope="col" className="px-4 py-2.5 font-medium">
-                        Координаты
-                      </th>
-                      {/* IMP-32-05: «Обновлено» — дата последнего подтверждения строки в
-                          реестре MyTKO; title объясняет: это момент синхронизации */}
-                      <SortableTh
-                        label="Обновлено"
-                        active={sortKey === 'updatedAt'}
-                        dir={sortDir}
-                        onSort={() => onSortChange('updatedAt')}
-                        title="Дата последнего подтверждения в реестре MyTKO (обновляется при синхронизации)"
-                      />
-                      <th scope="col" className="w-[84px] px-2 py-2.5">
-                        <span className="sr-only">Показать на карте и ссылка OSM</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {visibleAreas.map((a) => (
-                      // IMP-28-FEC: строка — hover green-tint (в паре с table.tsx)
-                      <tr key={a.lkCode} className="transition-colors hover:bg-primary/5 dark:hover:bg-primary/10">
-                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs font-semibold">
-                          {a.lkCode}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          {/* IMP-27-03: длинные адреса не растягивают таблицу — truncate + title */}
-                          <div className="max-w-[420px] truncate" title={a.address ?? undefined}>
-                            {a.address ?? <span className="text-muted-foreground">—</span>}
-                          </div>
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <CoordsCell area={a} />
-                        </td>
-                        {/* IMP-32-05: дата синка строки (null/невалидная — «—») */}
-                        <td className="whitespace-nowrap px-4 py-2.5 text-sm">
-                          {fmtUpdatedAt(a.updatedAt) ?? (
-                            <span className="text-muted-foreground">—</span>
-                          )}
-                        </td>
-                        <td className="px-2 py-2.5 text-right">
-                          {/* IMP-26-08: фокус на карте заявок (без координат — disabled) + OSM */}
-                          <div className="flex items-center justify-end gap-0.5">
-                            <KpFocusButton area={a} />
-                            {a.lat != null && a.lng != null && (
-                              <OsmLink lat={a.lat} lng={a.lng} label={a.address ?? a.lkCode} />
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Карточки (мобильный) */}
-              <div className="space-y-2 md:hidden">
-                {visibleAreas.map((a) => (
-                  // IMP-28-FEC: мобильная карточка — стекло
-                  <article key={a.lkCode} className="glass rounded-2xl p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-semibold">{a.lkCode}</span>
-                      {/* IMP-26-08: фокус на карте заявок (без координат — disabled) + OSM */}
-                      <div className="flex items-center gap-0.5">
-                        <KpFocusButton area={a} />
-                        {a.lat != null && a.lng != null && (
-                          <OsmLink lat={a.lat} lng={a.lng} label={a.address ?? a.lkCode} />
-                        )}
-                      </div>
-                    </div>
-                    <p className="mt-1 text-sm leading-snug">
-                      {a.address ?? <span className="text-muted-foreground">Адрес не указан</span>}
-                    </p>
-                    <div className="mt-1.5">
-                      <CoordsCell area={a} />
-                    </div>
-                    {/* IMP-32-05: дата синка строки (null/невалидная — «—») */}
-                    <p className="mt-1.5 text-xs text-muted-foreground">
-                      Обновлено: {fmtUpdatedAt(a.updatedAt) ?? '—'}
-                    </p>
-                  </article>
-                ))}
-              </div>
+              {/* IMP-33-10: рендер только активной ветки. isDesktop === null (SSR и первый
+                  кадр) — обе ветки с прежней CSS-разводкой (hidden md:block / md:hidden);
+                  после монтирования — только активная, второй map по visibleAreas больше не
+                  выполняется (≈1000 → ≈500 элементов на ввод символа в поиск). Empty/loading-
+                  состояния — общий тернарник выше (не дублируются), KpFocus-кнопки живут
+                  в обеих ветках как раньше (AreasTable/AreasCards). */}
+              {isDesktop === null ? (
+                <>
+                  <AreasTable
+                    className="glass hidden overflow-x-auto rounded-2xl md:block"
+                    visibleAreas={visibleAreas}
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    onSortChange={onSortChange}
+                  />
+                  <AreasCards className="space-y-2 md:hidden" visibleAreas={visibleAreas} />
+                </>
+              ) : isDesktop ? (
+                <AreasTable
+                  className="glass overflow-x-auto rounded-2xl"
+                  visibleAreas={visibleAreas}
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  onSortChange={onSortChange}
+                />
+              ) : (
+                <AreasCards className="space-y-2" visibleAreas={visibleAreas} />
+              )}
 
               {/* IMP-26-09: merge-пагинация — счётчик + «Показать ещё» вместо постраничных кнопок */}
               <div className="mt-4 flex flex-col items-center gap-2">

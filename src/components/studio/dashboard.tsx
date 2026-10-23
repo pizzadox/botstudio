@@ -591,6 +591,11 @@ export default function Dashboard({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Переименовать бота</DialogTitle>
+            {/* IMP-33-03b: у диалога не было DialogDescription → Radix DescriptionWarning;
+                текст не нужен на экране — sr-only */}
+            <DialogDescription className="sr-only">
+              Измените название бота и сохраните.
+            </DialogDescription>
           </DialogHeader>
           {/* IMP-FE21-10: Enter сохраняет */}
           <form
