@@ -100,9 +100,10 @@ async function handleMessageCreated(
     console.warn('[max] сообщение пропущено:', result.error);
     return;
   }
-  // BE22-16: помечаем обработанным только после успешного ответа движка
-  // (в т.ч. duplicate — сообщение уже обработано ранее)
-  if (mid) claimInboundKey(`${channelId}:${mid}`);
+  // BE22-16 / IMP-34-BE-09: помечаем обработанным только после успешного ответа
+  // движка; ключ уже занят (повторная доставка после ретрая/параллельный вебхук) —
+  // повторно не отвечаем (в тч. duplicate — сообщение уже обработано ранее)
+  if (mid && !claimInboundKey(`${channelId}:${mid}`)) return;
   if (result.duplicate) return; // уже отвечали на это сообщение
 
   await sendReplies(channelId, token, chatId, result.messages);

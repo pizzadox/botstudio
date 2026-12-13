@@ -17,6 +17,10 @@
 //  • Координаты сеткой: x 120–780, y шаг ~120–160; длинные цепочки — колонками
 //    (основная x=420, ветка ошибки/ИИ x=120, ветка оператора/жалоб x=720).
 
+// IMP-34-D10: MessageCircleText появился в lucide-react новее 0.525 — здесь ближайший
+//  односемейный MessageSquareText (пузырь с текстовыми строками)
+import { CalendarCheck, Circle, Headset, MessageSquareText, Truck } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import type { Flow, FlowEdge, FlowNode, FlowNodeData, FlowNodeType } from './flow-types';
 
 export type FlowTemplateId = 'universal' | 'tko' | 'booking' | 'faq' | 'empty';
@@ -24,42 +28,53 @@ export type FlowTemplateId = 'universal' | 'tko' | 'booking' | 'faq' | 'empty';
 export interface FlowTemplateMeta {
   id: FlowTemplateId;
   name: string;
+  /** Устаревший эмодзи-идентификатор — оставлен для совместимости читателей; в UI
+   *  рендерится icon (IMP-34-D10: иконки из lucide вместо эмодзи) */
   emoji: string;
+  /** IMP-34-D10: иконка шаблона для диалога создания бота (lucide, один штрих) */
+  icon: LucideIcon;
   description: string;
 }
 
 /**
  * Реестр шаблонов. Порядок массива = порядок карточек в диалоге создания бота
  * (dashboard.tsx) — не перемешивать без нужды.
+ * IMP-34-D10: lucide-иконки — обычные компоненты без state/контекста, поэтому
+ * файл остаётся безопасным и для серверных импортёров (flow-engine, API /bots).
  */
 export const FLOW_TEMPLATES: FlowTemplateMeta[] = [
   {
     id: 'universal',
     emoji: '🛟',
+    icon: Headset,
     name: 'Универсальная поддержка',
     description: 'Приветствие, меню, ИИ-ответы на частые вопросы и передача оператору — подходит почти любому боту.',
   },
   {
     id: 'tko',
     emoji: '🚛',
+    icon: Truck,
     name: 'Вывоз отходов и КГМ',
     description: 'Заявка на вывоз (адрес, дата, объём) с автоназначением экипажа плюс ветка приёма жалоб.',
   },
   {
     id: 'booking',
     emoji: '📅',
+    icon: CalendarCheck,
     name: 'Запись и бронирование',
     description: 'Запись клиента на услугу: имя, услуга, дата и телефон — с созданием обращения.',
   },
   {
     id: 'faq',
     emoji: '💬',
+    icon: MessageSquareText,
     name: 'FAQ + ИИ-ассистент',
     description: 'Бот-справочник: отвечает на вопросы по базе знаний, эскалация живому оператору.',
   },
   {
     id: 'empty',
     emoji: '⚪',
+    icon: Circle,
     name: 'Пустой',
     description: 'Чистый лист: только старт и конец — соберите сценарий сами в конструкторе.',
   },

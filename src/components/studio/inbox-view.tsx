@@ -82,7 +82,9 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { MytkoBadge } from '@/components/studio/mytko-badge';
-import { useToast } from '@/hooks/use-toast';
+// IMP-34-D01: общее пустое состояние студии (вместо локальной копии)
+import { EmptyState } from '@/components/studio/empty-state';
+import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
 /** Dark-пары для цветных чипов источников (светлые классы приходят из SOURCE_COLORS) */
@@ -187,22 +189,6 @@ function timeAgo(iso: string): string {
   const h = Math.floor(m / 60);
   if (h < 24) return `${h} ч назад`;
   return `${Math.floor(h / 24)} дн назад`;
-}
-
-/** Пустое состояние: иконка в квадрате + заголовок + пояснение */
-function EmptyState({ icon: Icon, title, hint }: { icon: LucideIcon; title: string; hint: string }) {
-  return (
-    // IMP-28-FEC: EmptyState — glass-CTA: стеклянная карточка поверх общего градиента
-    <div className="glass m-3 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-2xl p-8 text-center sm:m-4">
-      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20 dark:ring-primary/30">
-        <Icon className="h-6 w-6" aria-hidden />
-      </div>
-      <div className="max-w-[280px]">
-        <p className="text-sm font-medium text-foreground">{title}</p>
-        <p className="mt-1 text-sm text-muted-foreground">{hint}</p>
-      </div>
-    </div>
-  );
 }
 
 /** Скелетон строки списка диалогов */
@@ -313,31 +299,32 @@ const ConversationRow = memo(function ConversationRow({
           : 'Нет сообщений'}
       </p>
       <div className="flex flex-wrap gap-1.5">
+        {/* IMP-34-D03: бейджи строки — 11px (craft-floor), «новое» — primary-tint с рамкой */}
         {pinned && (
           <Badge
             variant="outline"
-            className="h-4 gap-0.5 px-1.5 text-[9px]"
+            className="h-5 gap-0.5 px-1.5 text-[11px]"
             title="Диалог закреплён"
           >
-            <Pin className="h-2.5 w-2.5" aria-hidden /> закреплён
+            <Pin className="h-3 w-3" aria-hidden /> закреплён
           </Badge>
         )}
         {needsOperator && status === 'open' && (
-          <Badge variant="destructive" className="h-4 animate-pulse px-1.5 text-[9px]">
-            <Headset className="mr-0.5 h-2.5 w-2.5" /> требует внимания
+          <Badge variant="destructive" className="h-5 animate-pulse px-1.5 text-[11px]">
+            <Headset className="mr-0.5 h-3 w-3" /> требует внимания
           </Badge>
         )}
         {unread && status === 'open' && (
-          <Badge className="h-4 bg-primary/15 px-1.5 text-[9px] text-primary hover:bg-primary/15">
+          <Badge className="h-5 border border-primary/30 bg-primary/10 px-1.5 text-[11px] text-foreground">
             новое
           </Badge>
         )}
         {status === 'closed' && (
-          <Badge variant="outline" className="h-4 px-1.5 text-[9px]">
+          <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
             закрыт
           </Badge>
         )}
-        <Badge variant="outline" className="h-4 px-1.5 text-[9px] tabular-nums">
+        <Badge variant="outline" className="h-5 px-1.5 text-[11px] tabular-nums">
           {messagesCount} сообщ.
         </Badge>
       </div>
@@ -550,7 +537,6 @@ function ConversationOrdersPanel({
   botId: string;
   refreshTick: number;
 }) {
-  const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [orders, setOrders] = useState<ConvOrder[]>([]);
   const [mytkoEnabled, setMytkoEnabled] = useState(false);
@@ -651,7 +637,7 @@ function ConversationOrdersPanel({
                   <span className="text-xs font-semibold tabular-nums">№{o.number}</span>
                   <Badge
                     variant="outline"
-                    className={cn('h-4 px-1 text-[9px]', ORDER_STATUS_BADGES[o.status])}
+                    className={cn('h-5 px-1 text-[11px]', ORDER_STATUS_BADGES[o.status])}
                   >
                     {ORDER_STATUS_LABELS[o.status] ?? o.status}
                   </Badge>
@@ -730,12 +716,12 @@ function ConversationOrdersPanel({
               <div key={c.id} className="glass rounded-lg p-2">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="text-xs font-semibold tabular-nums">№{c.number}</span>
-                  <Badge variant="outline" className="h-4 px-1 text-[9px]" title="Тип обращения">
+                  <Badge variant="outline" className="h-5 px-1 text-[11px]" title="Тип обращения">
                     {COMPLAINT_TYPE_LABELS[c.type] ?? c.type}
                   </Badge>
                   <Badge
                     variant="outline"
-                    className={cn('h-4 px-1 text-[9px]', COMPLAINT_STATUS_BADGES[c.status])}
+                    className={cn('h-5 px-1 text-[11px]', COMPLAINT_STATUS_BADGES[c.status])}
                   >
                     {COMPLAINT_STATUS_LABELS[c.status] ?? c.status}
                   </Badge>
@@ -768,7 +754,7 @@ function ConversationOrdersPanel({
   );
 }
 
-export default function InboxView({
+export default memo(function InboxView({
   bot,
   onBack,
   focusConversationId,
@@ -780,7 +766,6 @@ export default function InboxView({
   focusConversationId?: string | null;
   onFocusConsumed?: () => void;
 }) {
-  const { toast } = useToast();
   /** FE22-25: API возвращает pinned/pinnedAt (закреплённые сверху) — расширяем локально */
   type ConvRow = ConversationListItem & { pinned?: boolean };
   const [conversations, setConversations] = useState<ConvRow[]>([]);
@@ -792,6 +777,8 @@ export default function InboxView({
   const [needsOperator, setNeedsOperator] = useState(false);
   const [status, setStatus] = useState('open');
   const [loading, setLoading] = useState(true);
+  // IMP-34-D04 (FE-34-12): идёт первая (полная) загрузка открытого диалога — скелетон
+  const [loadingConv, setLoadingConv] = useState(false);
   const [sending, setSending] = useState(false);
   const [ordersTick, setOrdersTick] = useState(0);
   /** Фильтр списка: все / нужен оператор / новые / закрытые (persist в localStorage) */
@@ -868,7 +855,12 @@ export default function InboxView({
 
   const notePollSuccess = useCallback(() => {
     setFailStreak(0);
-    setLastSyncAt(new Date());
+    // IMP-34-D04 (FE-34-13): два успеха в одну секунду (список + диалог, возврат
+    // вкладки) не плодят лишний ререндер — состояние меняется только на новое значение
+    const now = new Date();
+    setLastSyncAt((prev) =>
+      prev && Math.abs(prev.getTime() - now.getTime()) < 1000 ? prev : now
+    );
   }, []);
 
   const notePollFailure = useCallback(() => {
@@ -893,6 +885,8 @@ export default function InboxView({
   /** Первая загрузка диалога — полная, без take (IMP-F03) */
   const loadConversationFull = useCallback(
     async (id: string) => {
+      // IMP-34-D04 (FE-34-12): скелетон, пока летит полная история
+      setLoadingConv(true);
       try {
         const d = await api<{
           conversation: { contact: string | null; source: string; needsOperator: boolean; status: string };
@@ -909,6 +903,10 @@ export default function InboxView({
         isNearBottomRef.current = true; // новая переписка — стартуем снизу
       } catch {
         notePollFailure();
+      } finally {
+        // IMP-34-D04 (FE-34-12): снимает скелетон только ответ ОТКРЫТОГО диалога —
+        // ответ предыдущего (переключённого) не должен прятать загрузку текущего
+        if (selectedIdRef.current === id) setLoadingConv(false);
       }
     },
     [notePollSuccess, notePollFailure]
@@ -940,6 +938,10 @@ export default function InboxView({
    *  и подтягиваем сохранённый черновик этого диалога (FE22-24) */
   const openConversation = useCallback((id: string) => {
     setSelectedId(id);
+    // IMP-34-D04 (FE-34-12): история предыдущего диалога не должна мигать под новым —
+    // очищаем до загрузки (пока летит ответ, виден скелетон по loadingConv)
+    setMessages([]);
+    setContact(null);
     setConversations((prev) => prev.map((c) => (c.id === id ? { ...c, unread: false } : c)));
     setDrafts((prev) => {
       if (prev.has(id)) return prev;
@@ -1203,9 +1205,13 @@ export default function InboxView({
   // type обязателен (whitelist бэка), description обязателен (1–2000) — минимальная
   // валидная заглушка, которую оператор уточнит в карточке жалобы; source бэк ставит 'manual'.
   const [complaintBusy, setComplaintBusy] = useState(false);
+  // IMP-34-D04 (FE-34-25): синхронный гвард double-submit — ref, поэтому колбэк
+  // не пересоздаётся на каждом busy-флипе (state остаётся для disabled у меню)
+  const complaintBusyRef = useRef(false);
   const createComplaintFromConv = useCallback(
     async (convId: string, contactName: string | null) => {
-      if (complaintBusy) return;
+      if (complaintBusyRef.current) return;
+      complaintBusyRef.current = true;
       setComplaintBusy(true);
       try {
         const d = await api<{ item: { number: number } }>(`/api/bots/${bot.id}/complaints`, {
@@ -1226,10 +1232,11 @@ export default function InboxView({
           variant: 'destructive',
         });
       } finally {
+        complaintBusyRef.current = false;
         setComplaintBusy(false);
       }
     },
-    [bot.id, complaintBusy, toast]
+    [bot.id, toast]
   );
   // Стабильная обёртка для memo-меню (void — «запустил и не жду»)
   const onCreateComplaint = useCallback(
@@ -1344,42 +1351,50 @@ export default function InboxView({
         >
           <ChevronLeft className="h-4 w-4" />
         </Button>
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <Inbox className="h-5 w-5 shrink-0 text-primary" aria-hidden />
-          <h1 className="shrink-0 text-lg font-bold tracking-tight sm:text-2xl">Входящие</h1>
-          <Badge variant="secondary" className="min-w-0 max-w-[110px] truncate sm:max-w-[180px]">
-            {bot.name}
-          </Badge>
-          {operatorCount > 0 && (
-            <Badge variant="destructive" className="shrink-0 animate-pulse tabular-nums">
-              <Headset className="mr-1 h-3 w-3" />
-              <span className="hidden sm:inline">оператор: </span>
-              {operatorCount}
-            </Badge>
-          )}
-          {unreadCount > 0 && (
-            <Badge className="shrink-0 bg-primary/15 text-primary tabular-nums hover:bg-primary/15">
-              <span className="hidden sm:inline">новые: </span>
-              {unreadCount}
-            </Badge>
-          )}
-          {syncSecondsAgo !== null && (
-            <span
-              role="status"
-              title={lastSyncAt ? lastSyncAt.toLocaleString('ru-RU') : undefined}
-              className="ml-auto hidden shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] text-muted-foreground sm:inline-flex"
-            >
-              <span
-                className={cn(
-                  'h-1.5 w-1.5 rounded-full',
-                  failStreak >= 3 ? 'bg-destructive' : 'bg-emerald-500'
-                )}
-                aria-hidden
-              />
-              обновлено <span className="tabular-nums">{syncSecondsAgo}</span> с назад
-            </span>
-          )}
+        {/* IMP-34-D01: блок заголовка — иконка рядом с текстом h1, подзаголовок под ним;
+            бейджи уезжают в правую часть строки хедера */}
+        <div className="min-w-0 flex-1">
+          <h1 className="flex items-center gap-2 text-lg font-bold tracking-tight sm:text-2xl">
+            <Inbox className="h-5 w-5 shrink-0 text-primary sm:h-6 sm:w-6" aria-hidden />
+            Входящие
+          </h1>
+          <p className="truncate text-xs text-muted-foreground sm:text-sm">Диалоги клиентов и операторов</p>
         </div>
+        {/* IMP-34-D05: имя бота — только на md+ (мобильная шапка тесная) */}
+        <Badge variant="secondary" className="hidden min-w-0 max-w-[180px] truncate md:inline-flex">
+          {bot.name}
+        </Badge>
+        {operatorCount > 0 && (
+          <Badge variant="destructive" className="shrink-0 animate-pulse tabular-nums">
+            <Headset className="mr-1 h-3 w-3" />
+            <span className="hidden sm:inline">оператор: </span>
+            {operatorCount}
+          </Badge>
+        )}
+        {/* IMP-34-D05: «новые: N» — только sm+ (счётчик остаётся в чипе фильтра списка);
+            IMP-34-D03: primary-tint с рамкой и точкой-индикатором */}
+        {unreadCount > 0 && (
+          <Badge className="hidden shrink-0 border border-primary/30 bg-primary/10 text-foreground tabular-nums hover:bg-primary/10 sm:inline-flex">
+            <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden />
+            <span>новые: {unreadCount}</span>
+          </Badge>
+        )}
+        {syncSecondsAgo !== null && (
+          <span
+            role="status"
+            title={lastSyncAt ? lastSyncAt.toLocaleString('ru-RU') : undefined}
+            className="ml-auto hidden shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] text-muted-foreground sm:inline-flex"
+          >
+            <span
+              className={cn(
+                'h-1.5 w-1.5 rounded-full',
+                failStreak >= 3 ? 'bg-destructive' : 'bg-emerald-500'
+              )}
+              aria-hidden
+            />
+            обновлено <span className="tabular-nums">{syncSecondsAgo}</span> с назад
+          </span>
+        )}
       </div>
 
       {failStreak >= 3 && (
@@ -1417,19 +1432,18 @@ export default function InboxView({
                 onClick={() => setFilter(f.key)}
                 aria-pressed={filter === f.key}
                 className={cn(
-                  'h-11 sm:h-8 rounded-full px-3 text-xs font-medium transition-colors',
+                  // IMP-34-D02: чип фильтра — 44px touch target на мобиле, 32px на desktop
+                  'inline-flex h-11 items-center rounded-full border px-3 text-xs font-medium transition-colors sm:h-8',
                   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
                   filter === f.key
-                    ? 'border border-transparent bg-primary text-primary-foreground'
+                    ? 'border-transparent bg-primary text-primary-foreground'
                     : // IMP-28-FEC: неактивный чип — полупрозрачный, hover green-tint
-                      'border bg-background/50 text-muted-foreground hover:bg-primary/10 hover:text-foreground dark:bg-white/5 dark:hover:bg-primary/15'
+                      'border-border/60 bg-background/50 text-muted-foreground hover:bg-primary/10 hover:text-foreground dark:bg-white/5 dark:hover:bg-primary/15'
                 )}
               >
                 {f.label}
                 {f.count > 0 && (
-                  <span className={cn('ml-1 tabular-nums', filter === f.key ? 'opacity-80' : 'opacity-60')}>
-                    {f.count}
-                  </span>
+                  <span className="ml-1.5 tabular-nums opacity-80">{f.count}</span>
                 )}
               </button>
             ))}
@@ -1528,8 +1542,9 @@ export default function InboxView({
             />
           ) : (
             <>
-              {/* IMP-28-FEC: хедер чата — плотное стекло */}
-              <div className="flex flex-wrap items-center gap-2 border-b glass-strong px-4 py-2.5">
+              {/* IMP-28-FEC: хедер чата — плотное стекло; IMP-34-D09: одна строка без wrap —
+                  контакт усекается, подписи кнопок схлопываются на узких экранах */}
+              <div className="flex items-center gap-2 border-b glass-strong px-3 py-2 sm:px-4">
                 <Button
                   variant="ghost"
                   size="icon"
@@ -1541,25 +1556,26 @@ export default function InboxView({
                 </Button>
                 <span
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+                    'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
                     sourceChipClass(selectedSource)
                   )}
                 >
                   <SourceIcon source={selectedSource} className="h-3 w-3" />
                   {SOURCE_LABELS[selectedSource] ?? selectedSource}
                 </span>
-                <span className="text-sm font-medium">{contact || 'Гость'}</span>
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">{contact || 'Гость'}</span>
                 {needsOperator && status === 'open' && (
-                  <Badge variant="destructive" className="animate-pulse">
+                  <Badge variant="destructive" className="shrink-0 animate-pulse">
                     <Headset className="mr-1 h-3 w-3" /> требует внимания
                   </Badge>
                 )}
-                {status === 'closed' && <Badge variant="outline">закрыт</Badge>}
-                <div className="ml-auto flex gap-2">
+                {status === 'closed' && <Badge variant="outline" className="shrink-0">закрыт</Badge>}
+                <div className="ml-auto flex shrink-0 gap-2">
                   {/* IMP-25-27: жалоба из открытого диалога — в один клик из шапки */}
                   <Button
                     size="sm"
                     variant="outline"
+                    className="h-11 sm:h-8"
                     disabled={complaintBusy}
                     onClick={() => void createComplaintFromConv(selected.id, contact)}
                   >
@@ -1568,18 +1584,21 @@ export default function InboxView({
                     ) : (
                       <MessageCircleWarning className="h-3.5 w-3.5" aria-hidden />
                     )}
-                    <span className="hidden sm:inline">Создать жалобу</span>
-                    <span className="sm:hidden">Жалоба</span>
+                    <span className="hidden lg:inline">Создать жалобу</span>
+                    <span className="lg:hidden">Жалоба</span>
                   </Button>
                   {/* FE22-25: закрыть можно ЛЮБОЙ открытый диалог (не только needsOperator);
-                      подтверждение — общий AlertDialog */}
+                      подтверждение — общий AlertDialog. IMP-34-D09: до xl — только иконка */}
                   {status === 'open' && (
                     <Button
                       size="sm"
                       variant="outline"
+                      className="h-11 sm:h-8"
+                      aria-label="Закрыть обращение"
                       onClick={() => setCloseTarget({ id: selected.id, contact })}
                     >
-                      <XCircle className="h-3.5 w-3.5" /> Закрыть обращение
+                      <XCircle className="h-3.5 w-3.5" aria-hidden />
+                      <span className="hidden xl:inline">Закрыть обращение</span>
                     </Button>
                   )}
                 </div>
@@ -1600,7 +1619,16 @@ export default function InboxView({
                 {pendingForSelected.map((o) => (
                   <OptimisticBubble key={o.id} msg={o} onRetry={retryReply} />
                 ))}
-                {messages.length === 0 && pendingForSelected.length === 0 && (
+                {/* IMP-34-D04 (FE-34-12): скелетон, пока летит полная история открытого диалога */}
+                {loadingConv && messages.length === 0 && (
+                  <div className="space-y-2" role="status" aria-label="Загрузка диалога">
+                    <span className="sr-only">Загрузка диалога…</span>
+                    <Skeleton className="h-10 w-2/3 rounded-2xl" />
+                    <Skeleton className="ml-auto h-10 w-1/2 rounded-2xl" />
+                    <Skeleton className="h-10 w-3/5 rounded-2xl" />
+                  </div>
+                )}
+                {!loadingConv && messages.length === 0 && pendingForSelected.length === 0 && (
                   <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
                     <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
                       <Bot className="h-6 w-6" aria-hidden />
@@ -1686,4 +1714,4 @@ export default function InboxView({
       </AlertDialog>
     </div>
   );
-}
+});

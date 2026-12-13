@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Bot,
   BrainCircuit,
@@ -43,7 +44,7 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { useToast } from '@/hooks/use-toast';
+import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
 const DEFAULT_PROMPT =
@@ -52,6 +53,8 @@ const DEFAULT_PROMPT =
 // IMP-FE21-20: лимиты длинных полей + счётчики снизу справа
 const PROMPT_MAX = 4000;
 const KB_CONTENT_MAX = 20000;
+// IMP-34-D19: типографический пол — подсказки и чипы базы знаний на text-xs (12px);
+// 11px остаётся только у счётчиков символов (tabular-nums).
 
 interface ChatItem {
   id: string;
@@ -60,7 +63,8 @@ interface ChatItem {
   buttons?: { id: string; text: string }[];
 }
 
-export default function AiAssistantView({
+// IMP-34-MEMO: обёрнут в memo внизу файла — ререндер родителя с теми же props не пересчитывает страницу
+function AiAssistantViewBase({
   bot,
   onBack,
   onOpenInbox,
@@ -69,7 +73,6 @@ export default function AiAssistantView({
   onBack: () => void;
   onOpenInbox: () => void;
 }) {
-  const { toast } = useToast();
 
   // ── Настройки ассистента ──
   const [cfg, setCfg] = useState<AiConfig>({ enabled: false, prompt: '', reaskMenu: true });
@@ -241,56 +244,69 @@ export default function AiAssistantView({
 
   if (!loaded) {
     return (
-      <div
-        className="min-h-0 flex-1 space-y-6 overflow-y-auto p-4 sm:p-6 lg:p-8"
-        role="status"
-        aria-label="Загрузка настроек ассистента"
-      >
-        <div className="flex items-center gap-3">
-          <Skeleton className="h-8 w-8 rounded-lg" />
+      // IMP-34-D16: тот же каркас, что у загруженной страницы (хедер + скролл-контент) — без прыжка макета
+      <div className="flex min-h-0 flex-1 flex-col" role="status" aria-label="Загрузка настроек ассистента">
+        <div className="glass-strong flex items-center gap-2 border-b px-3 py-2.5 sm:gap-3 sm:px-4 sm:py-3">
+          <Skeleton className="size-11 rounded-md sm:size-9" />
           <div className="min-w-0 flex-1 space-y-2">
-            <Skeleton className="h-7 w-56" />
-            <Skeleton className="h-4 w-80 max-w-full" />
+            <Skeleton className="h-5 w-40" />
+            <Skeleton className="h-3.5 w-64 max-w-full" />
           </div>
         </div>
-        <div className="grid gap-6 xl:grid-cols-5">
-          <div className="space-y-6 xl:col-span-3">
-            <Skeleton className="h-64 rounded-xl" />
-            <Skeleton className="h-72 rounded-xl" />
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-4 sm:p-6 lg:p-8">
+          <div className="grid gap-6 xl:grid-cols-5">
+            <div className="space-y-6 xl:col-span-3">
+              <Skeleton className="h-64 rounded-xl" />
+              <Skeleton className="h-72 rounded-xl" />
+            </div>
+            <Skeleton className="h-[480px] rounded-xl xl:col-span-2" />
           </div>
-          <Skeleton className="h-[480px] rounded-xl xl:col-span-2" />
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-4 sm:p-6 lg:p-8">
+    // IMP-34-D16: корень — flex-колонка: стеклянный хедер фиксирован, скроллится только контент
+    <div className="flex min-h-0 flex-1 flex-col">
       {/* Заголовок */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <Button variant="ghost" size="icon" className="h-11 w-11 sm:h-8 sm:w-8" onClick={onBack} aria-label="Назад">
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-          <div className="min-w-0">
-            <h1 className="flex items-center gap-2 text-lg font-bold tracking-tight sm:text-2xl">
-              <Sparkles className="h-6 w-6 shrink-0 text-primary" aria-hidden /> ИИ-ассистент
-            </h1>
-            <p className="truncate text-sm text-muted-foreground">
-              Нейросеть отвечает на свободные вопросы клиентов бота «{bot.name}»
-            </p>
-          </div>
+      {/* IMP-34-D16: плотная стеклянная шапка — как в редакторе сценария */}
+      <div className="glass-strong flex items-center gap-2 border-b px-3 py-2.5 sm:gap-3 sm:px-4 sm:py-3">
+        {/* IMP-34-D17: размер icon-кнопки задаёт примитив buttonVariants (44px <sm) */}
+        <Button variant="ghost" size="icon" className="shrink-0" onClick={onBack} aria-label="Назад">
+          <ChevronLeft className="h-4 w-4" />
+        </Button>
+        <div className="min-w-0 flex-1">
+          <h1 className="flex items-center gap-2 text-lg font-bold tracking-tight sm:text-2xl">
+            <Sparkles className="h-5 w-5 shrink-0 text-primary sm:h-6 sm:w-6" aria-hidden />
+            ИИ-ассистент
+          </h1>
+          {/* IMP-34-D19: подзаголовок — text-xs на мобиле, text-sm от sm */}
+          <p className="truncate text-xs text-muted-foreground sm:text-sm">
+            Нейросеть отвечает на свободные вопросы клиентов бота «{bot.name}»
+          </p>
         </div>
         {bot.status !== 'published' && (
-          <Badge
-            variant="outline"
-            className="border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-300"
-          >
-            Бот не опубликован — ассистент работает только в тестах
-          </Badge>
+          <>
+            {/* IMP-34-D16: мобильная версия бейджа — иконка с title (текст не влезает рядом с заголовком) */}
+            <span
+              title="Бот не опубликован — ассистент работает только в тестах"
+              className="flex size-9 shrink-0 items-center justify-center rounded-full border border-amber-200 bg-amber-50 text-amber-800 md:hidden dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-300"
+            >
+              <AlertTriangle className="h-4 w-4" aria-hidden />
+              <span className="sr-only">Бот не опубликован — ассистент работает только в тестах</span>
+            </span>
+            <Badge
+              variant="outline"
+              className="hidden md:inline-flex shrink-0 border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-300"
+            >
+              Бот не опубликован — ассистент работает только в тестах
+            </Badge>
+          </>
         )}
       </div>
 
+      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-4 sm:p-6 lg:p-8">
       <div className="grid gap-6 xl:grid-cols-5">
         {/* Левая колонка: настройки + база знаний */}
         <div className="space-y-6 xl:col-span-3">
@@ -312,7 +328,7 @@ export default function AiAssistantView({
                   <Label htmlFor="ai-enabled" className="text-sm font-medium">
                     Включить ИИ-ассистента
                   </Label>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     Клиент может задать любой вопрос — бот ответит нейросетью
                   </p>
                 </div>
@@ -336,7 +352,7 @@ export default function AiAssistantView({
                       onChange={(e) => setCfg((c) => ({ ...c, prompt: e.target.value }))}
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[11px] text-muted-foreground">
+                      <p className="text-xs text-muted-foreground">
                         Инструкция для нейросети: кто вы, как отвечать, чего избегать.
                       </p>
                       <div className="ml-auto flex items-center gap-2">
@@ -354,7 +370,7 @@ export default function AiAssistantView({
                         <Button
                           variant="ghost"
                           size="sm"
-                          className="h-11 sm:h-7 text-[11px] text-muted-foreground"
+                          className="text-muted-foreground"
                           onClick={() => setCfg((c) => ({ ...c, prompt: DEFAULT_PROMPT }))}
                         >
                           <RotateCcw className="h-3 w-3" /> Шаблон
@@ -369,7 +385,7 @@ export default function AiAssistantView({
                       <Label htmlFor="ai-reask" className="text-sm font-medium">
                         Показывать меню после ответа
                       </Label>
-                      <p className="text-[11px] text-muted-foreground">
+                      <p className="text-xs text-muted-foreground">
                         После ответа ИИ пользователь снова видит кнопки сценария
                       </p>
                     </div>
@@ -381,7 +397,7 @@ export default function AiAssistantView({
                   </div>
 
                   {/* IMP-28-FEB: инфо-вложение — стекло */}
-                  <div className="glass rounded-xl p-3 text-[11px] leading-relaxed text-muted-foreground">
+                  <div className="glass rounded-xl p-3 text-xs leading-relaxed text-muted-foreground">
                     <b className="text-foreground">Как это работает:</b> вопрос клиента не попадает
                     на кнопку сценария → ассистент отвечает по базе знаний → клиент возвращается в
                     меню. Просит живого человека → диалог уходит оператору. В блоках «ИИ-ответ»
@@ -467,7 +483,7 @@ export default function AiAssistantView({
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="h-11 w-11 sm:h-7 sm:w-7"
+                      className="shrink-0"
                       onClick={() => setEditing(null)}
                       aria-label="Отменить редактирование"
                     >
@@ -537,7 +553,7 @@ export default function AiAssistantView({
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-11 w-11 sm:h-8 sm:w-8"
+                            className="shrink-0"
                             aria-label={`Изменить запись «${k.title}»`}
                             onClick={() =>
                               setEditing({ id: k.id, title: k.title, content: k.content })
@@ -548,7 +564,7 @@ export default function AiAssistantView({
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-11 w-11 sm:h-8 sm:w-8 text-muted-foreground hover:text-destructive"
+                            className="shrink-0 text-muted-foreground hover:text-destructive"
                             aria-label={`Удалить запись «${k.title}»`}
                             onClick={() => setDeleteTarget(k)}
                           >
@@ -578,7 +594,7 @@ export default function AiAssistantView({
                     : 'Включите ассистента, чтобы проверять ответы нейросети'}
                 </CardDescription>
               </div>
-              <Button variant="ghost" size="icon" className="h-11 w-11 sm:h-8 sm:w-8" onClick={resetChat} aria-label="Сбросить чат">
+              <Button variant="ghost" size="icon" className="shrink-0" onClick={resetChat} aria-label="Сбросить чат">
                 <RotateCcw className="h-4 w-4" />
               </Button>
             </div>
@@ -608,7 +624,7 @@ export default function AiAssistantView({
                           key={s}
                           onClick={() => send(s)}
                           disabled={sending}
-                          className="max-w-full truncate rounded-full border border-primary/30 bg-primary/5 px-2.5 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary hover:text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50"
+                          className="max-w-full truncate rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-primary hover:text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50"
                         >
                           {s}
                         </button>
@@ -668,11 +684,11 @@ export default function AiAssistantView({
                 <span>Диалог передан оператору</span>
                 <div className="flex gap-1.5">
                   {onOpenInbox && (
-                    <Button size="sm" variant="outline" className="h-11 sm:h-7" onClick={onOpenInbox}>
+                    <Button size="sm" variant="outline" onClick={onOpenInbox}>
                       Открыть
                     </Button>
                   )}
-                  <Button size="sm" variant="ghost" className="h-11 sm:h-7" onClick={resetChat}>
+                  <Button size="sm" variant="ghost" onClick={resetChat}>
                     Сбросить
                   </Button>
                 </div>
@@ -697,7 +713,7 @@ export default function AiAssistantView({
                 {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
               </Button>
             </form>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Тест идёт по реальному сценарию бота: меню, ветвления и передача оператору работают
               как в живом боте.
             </p>
@@ -730,6 +746,12 @@ export default function AiAssistantView({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      </div>
     </div>
   );
 }
+
+// IMP-34-MEMO: memo на экспорте — ререндер родителя (app-root) с теми же props не пересчитывает страницу
+const AiAssistantView = memo(AiAssistantViewBase);
+
+export default AiAssistantView;

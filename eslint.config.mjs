@@ -17,8 +17,10 @@ const eslintConfig = [...nextCoreWebVitals, ...nextTypescript, {
     "@typescript-eslint/no-unused-disable-directive": "off",
     
     // React rules
-    "react-hooks/exhaustive-deps": "off",
-    "react-hooks/purity": "off",
+    // IMP-34-FE-06: exhaustive-deps и purity — warn (было off): предупреждения
+    // видны в `bun run lint`, но не роняют сборку/CI
+    "react-hooks/exhaustive-deps": "warn",
+    "react-hooks/purity": "warn",
     "react/no-unescaped-entities": "off",
     "react/display-name": "off",
     "react/prop-types": "off",

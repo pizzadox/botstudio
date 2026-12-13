@@ -1,0 +1,7 @@
+{
+  "name": "b24-mock",
+  "private": true,
+  "scripts": {
+    "dev": "bun --hot index.ts"
+  }
+}

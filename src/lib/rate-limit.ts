@@ -57,3 +57,22 @@ export function clientIp(req: Request): string {
   }
   return 'unknown';
 }
+
+/**
+ * IMP-34-BE-02: предупреждение при старте прода без TRUST_PROXY=1.
+ * Без флага clientIp() всегда возвращает 'unknown' — все посетители делят
+ * один общий бакет rate-limit'а (брутфорс-лимит «на ip» превращается в
+ * глобальный). Однократно в процесс, только в production — в dev/sandbox
+ * прямая экспозиция без прокси это норма.
+ */
+let warnedNoTrustProxy = false;
+export function warnIfNoTrustProxy(): void {
+  if (process.env.TRUST_PROXY === '1' || warnedNoTrustProxy) return;
+  warnedNoTrustProxy = true;
+  console.warn(
+    '[rate-limit] TRUST_PROXY не задан: X-Forwarded-For игнорируется, все клиенты ' +
+      'делят общий бакет rate-limit (clientIp = unknown). Если приложение за reverse-proxy, ' +
+      'добавьте TRUST_PROXY=1 в .env.local.'
+  );
+}
+if (process.env.NODE_ENV === 'production') warnIfNoTrustProxy();

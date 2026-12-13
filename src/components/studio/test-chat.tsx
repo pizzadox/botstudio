@@ -159,10 +159,12 @@ export default function TestChat({
   const poll = useCallback(async () => {
     if (!convRef.current) return;
     try {
+      // IMP-34-FE17: take=50 — последние 50 сообщений вместо всей истории; новые
+      // реплики добавляются по seenIdsRef (merge по id), лента не заменяется целиком
       const d = await api<{
         conversation: { needsOperator: boolean; status: string };
         messages: { id: string; role: string; text: string; nodeId?: string | null }[];
-      }>(`/api/conversations/${convRef.current}`);
+      }>(`/api/conversations/${convRef.current}?take=50`);
       let changed = false;
       for (const m of d.messages) {
         if (seenIdsRef.current.has(m.id)) continue;
@@ -250,7 +252,8 @@ export default function TestChat({
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold leading-tight">Тестовый чат</div>
-          <div className="truncate text-[11px] text-muted-foreground">
+          {/* IMP-34-D14: подсказка статус-строки — 12px вместо 11px */}
+          <div className="truncate text-xs text-muted-foreground">
             {conversationId && !convClosed
               ? 'диалог ведёт оператор'
               : typing
@@ -260,17 +263,17 @@ export default function TestChat({
                   : 'сценарий выполняется как в живом боте'}
           </div>
         </div>
+        {/* IMP-34-D17: размеры icon-кнопок задаёт примитив buttonVariants (44px <sm) */}
         <Button
           variant="ghost"
           size="icon"
-          className="h-11 w-11 sm:h-8 sm:w-8"
           title="Сбросить диалог"
           aria-label="Сбросить диалог"
           onClick={reset}
         >
           <RotateCcw className="h-4 w-4" />
         </Button>
-        <Button variant="ghost" size="icon" className="h-11 w-11 sm:h-8 sm:w-8" onClick={onClose} aria-label="Закрыть чат">
+        <Button variant="ghost" size="icon" onClick={onClose} aria-label="Закрыть чат">
           <X className="h-4 w-4" />
         </Button>
       </div>
@@ -297,26 +300,29 @@ export default function TestChat({
         </div>
       )}
 
-      {/* IMP-28-FEB: лента — лёгкая стеклянная подложка без blur (скорость скролла) */}
+      {/* IMP-28-FEB: лента — лёгкая подложка без blur (скорость скролла)
+          IMP-34-D18: bg-muted/40 вместо glass-подложки card/60 — пузыри читаются на контрасте */}
       <div
         ref={scrollRef}
         aria-live="polite"
         aria-label="История сообщений тестового чата"
-        className="min-h-0 flex-1 space-y-2 overflow-y-auto bg-card/60 p-3 sm:p-4 dark:bg-white/5"
+        className="min-h-0 flex-1 space-y-2 overflow-y-auto bg-muted/40 p-3 sm:p-4 dark:bg-muted/30"
       >
         {items.map((m, i) => (
           <div key={m.id ?? `local-${i}`} className={cn('flex min-w-0', m.role === 'user' ? 'justify-end' : 'justify-start')}>
-            {/* IMP-28-FEB: пузырь бота — стекло; пузырь пользователя (bg-primary) не тронут */}
+            {/* IMP-34-D18: пузырь бота — border + card/85 (как узлы канваса) вместо стекла;
+                пузырь пользователя (bg-primary) не тронут */}
             <div
               className={cn(
                 'max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2 text-sm leading-snug sm:max-w-[75%]',
                 m.role === 'user'
                   ? 'rounded-br-md bg-primary text-primary-foreground'
-                  : 'rounded-br-md glass'
+                  : 'rounded-br-md border bg-card/85 dark:bg-card/90'
               )}
             >
               {m.operator && (
-                <div className="mb-0.5 flex items-center gap-1 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                // IMP-34-D14: маркировка «оператор» — пол 11px (было 10px)
+                <div className="mb-0.5 flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
                   <Headset className="h-3 w-3" /> оператор
                 </div>
               )}
@@ -326,11 +332,12 @@ export default function TestChat({
         ))}
         {typing && (
           <div className="flex justify-start">
-            {/* IMP-28-FEB: typing-пузырь — стекло */}
-            <div className="glass flex items-center gap-1 rounded-2xl rounded-br-md px-3 py-2.5">
-              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60 [animation-delay:0ms]" />
-              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60 [animation-delay:150ms]" />
-              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60 [animation-delay:300ms]" />
+            {/* IMP-34-D18: typing-пузырь — border + card/85; точки — авторская анимация typing-dot
+                (globals.css: opacity + подъём, гасится в prefers-reduced-motion) */}
+            <div className="flex items-center gap-1 rounded-2xl rounded-br-md border bg-card/85 px-3 py-2.5 dark:bg-card/90">
+              <span className="typing-dot h-1.5 w-1.5 rounded-full bg-muted-foreground/60 [animation-delay:0ms]" />
+              <span className="typing-dot h-1.5 w-1.5 rounded-full bg-muted-foreground/60 [animation-delay:150ms]" />
+              <span className="typing-dot h-1.5 w-1.5 rounded-full bg-muted-foreground/60 [animation-delay:300ms]" />
             </div>
           </div>
         )}
@@ -385,10 +392,11 @@ export default function TestChat({
           onChange={(e) => setInput(e.target.value)}
           disabled={typing}
         />
+        {/* IMP-34-D17: 44px-таргет на мобиле даёт примитив (было h-10 w-10) */}
         <Button
           type="submit"
           size="icon"
-          className="h-10 w-10 shrink-0"
+          className="shrink-0"
           disabled={typing || !input.trim()}
           aria-label="Отправить"
         >

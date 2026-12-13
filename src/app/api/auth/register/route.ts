@@ -12,7 +12,11 @@ export async function POST(req: NextRequest) {
     const name = String(body.name ?? '').trim() || null;
 
     // IMP-BE21-04: не больше 5 регистраций с одного ip за 15 минут
-    if (!rateLimit(`reg:${clientIp(req)}`, 5, 15 * 60_000)) {
+    // IMP-34-BE-02: без TRUST_PROXY ip = 'unknown' для всех — общий бакет получает
+    // потолок 10, чтобы один глобальный бакет не запирал регистрацию для всех
+    const ip = clientIp(req);
+    const regLimit = ip === 'unknown' ? 10 : 5;
+    if (!rateLimit(`reg:${ip}`, regLimit, 15 * 60_000)) {
       inc('rateLimited');
       return NextResponse.json(
         { error: 'Слишком много попыток, попробуйте позже' },

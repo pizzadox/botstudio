@@ -11,7 +11,11 @@ export async function POST(req: NextRequest) {
     const password = String(body.password ?? '');
 
     // IMP-BE21-04: брутфорс-защита — не больше 5 попыток на ip+логин за 15 минут
-    if (!rateLimit(`login:${clientIp(req)}:${username}`, 5, 15 * 60_000)) {
+    // IMP-34-BE-02: без TRUST_PROXY ip = 'unknown' для всех — один общий бакет не
+    // должен блокировать всех пользователей, поэтому для него потолок выше (20)
+    const ip = clientIp(req);
+    const loginLimit = ip === 'unknown' ? 20 : 5;
+    if (!rateLimit(`login:${ip}:${username}`, loginLimit, 15 * 60_000)) {
       inc('rateLimited');
       return NextResponse.json(
         { error: 'Слишком много попыток, попробуйте позже' },

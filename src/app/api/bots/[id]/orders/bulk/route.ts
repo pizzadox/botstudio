@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import type { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
 import { getSessionUser } from '@/lib/auth';
 import { checkStatusTransition, ORDER_STATUSES } from '@/lib/order-status';
@@ -86,29 +87,37 @@ export async function POST(req: NextRequest, { params }: Params) {
       }
     }
 
-    let updated = 0;
-    if (hasStatus && eligible.length > 0) {
-      const result = await db.order.updateMany({
-        where: { id: { in: eligible }, botId: id },
-        data: {
-          status,
-          // completedAt — только при переходе в completed; при отмене/переоткрытии не трогаем
-          ...(status === 'completed' ? { completedAt: new Date() } : {}),
-        },
-      });
-      updated = result.count;
+    // IMP-34-BE-22: статус и экипаж — ОДНОЙ транзакцией (обе записи целиком или никак:
+    // сбой посередине раньше оставлял заявку с новым статусом, но без экипажа).
+    // Порядок операций в транзакции: [статус?, экипаж?]; пустой набор не отправляем
+    const doStatus = hasStatus && eligible.length > 0;
+    const doCrew = hasCrew && orders.length > 0;
+    const ops: Prisma.PrismaPromise<Prisma.BatchPayload>[] = [];
+    if (doStatus) {
+      ops.push(
+        db.order.updateMany({
+          where: { id: { in: eligible }, botId: id },
+          data: {
+            status,
+            // completedAt — только при переходе в completed; при отмене/переоткрытии не трогаем
+            ...(status === 'completed' ? { completedAt: new Date() } : {}),
+          },
+        })
+      );
     }
-
     // IMP-25-05: экипаж применяется ко всем найденным заявкам бота независимо от статуса
     // (закрепить экипаж за уже выполненной заявкой — легитимно); skip/force касается только статуса
-    let crewUpdated = 0;
-    if (hasCrew) {
-      const result = await db.order.updateMany({
-        where: { id: { in: orders.map((o) => o.id) }, botId: id },
-        data: { crewId: crewIdValue },
-      });
-      crewUpdated = result.count;
+    if (doCrew) {
+      ops.push(
+        db.order.updateMany({
+          where: { id: { in: orders.map((o) => o.id) }, botId: id },
+          data: { crewId: crewIdValue },
+        })
+      );
     }
+    const counts = ops.length > 0 ? await db.$transaction(ops) : [];
+    const updated = doStatus ? counts[0].count : 0;
+    const crewUpdated = doCrew ? counts[doStatus ? 1 : 0].count : 0;
 
     return NextResponse.json({
       ok: true,

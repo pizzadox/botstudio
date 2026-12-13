@@ -4,6 +4,7 @@ import { getSessionUser } from '@/lib/auth';
 import { createOrder, geocodeAddress, geocodeOrderAddress } from '@/lib/orders'; // IMP-23-BE-06
 import { parseWishDate } from '@/lib/wish-date'; // IMP-24-BE-12: pickupAt из wishDate
 import { tryParseMytkoConfig } from '@/lib/mytko'; // hotfix op-map-mytko-secret
+import { loadB24LeadUrlResolver } from './[orderId]/bitrix24/route'; // IMP-34-B24-07
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -59,6 +60,11 @@ export async function GET(req: NextRequest, { params }: Params) {
         mytkoSyncAt: true,
         mytkoInfo: true,
         mytkoError: true,
+        // IMP-34-B24-07: лид Битрикс24 (ссылка на карточку строится ниже, один канал на запрос)
+        b24LeadId: true,
+        b24LeadStatus: true,
+        b24SyncAt: true,
+        b24Error: true,
         createdAt: true,
         updatedAt: true,
         completedAt: true,
@@ -73,8 +79,15 @@ export async function GET(req: NextRequest, { params }: Params) {
     db.order.count({ where: { botId: id } }),
   ]);
 
+  // IMP-34-B24-07: meta канала Битрикс24 читается один раз на запрос (без N+1 по заявкам)
+  // и только если хоть у одной заявки есть лид
+  const b24LeadUrl = ordersRaw.some((o) => o.b24LeadId != null) ? await loadB24LeadUrlResolver(id) : () => null;
   // messagesCount — аддитивное поле для чипа «N сообщ.» в списке (форма _count сохранена)
-  const orders = ordersRaw.map((o) => ({ ...o, messagesCount: o._count.messages }));
+  const orders = ordersRaw.map((o) => ({
+    ...o,
+    messagesCount: o._count.messages,
+    b24LeadUrl: b24LeadUrl(o.b24LeadId),
+  }));
 
   return NextResponse.json({
     orders,

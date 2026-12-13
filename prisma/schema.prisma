@@ -86,6 +86,8 @@ model Channel {
   secret        String         @unique @default(cuid())
   active        Boolean        @default(true)
   lastStatus    String?
+  /// IMP-34-B24: JSON канала (для bitrix24: portal/userId/webhookCode/botId/botToken/eventOffset…)
+  meta          String?        @default("{}")
   createdAt     DateTime       @default(now())
   conversations Conversation[]
 
@@ -193,6 +195,12 @@ model Order {
   mytkoInfo      String?
   /// Текст последней ошибки синхронизации
   mytkoError     String?
+  /// IMP-34-B24: лид в CRM Битрикс24 (null — не отправлялась)
+  b24LeadId      Int?
+  /// STATUS_ID лида на последней отправке
+  b24LeadStatus  String?
+  b24SyncAt      DateTime?
+  b24Error       String?
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
   completedAt    DateTime?

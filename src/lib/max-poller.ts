@@ -192,6 +192,11 @@ async function channelLoop(channelId: string, loop: ChannelLoop): Promise<void> 
         continue;
       }
 
+      // IMP-34-BE-23: восстановление после сбоя — счётчики проверяем ДО сброса:
+      // если канал был в ошибке (5xx/сеть или отклонённый токен), возвращаем lastStatus в OK
+      if (errorCount > 0 || authErrorCount > 0) {
+        await markConnected(channelId);
+      }
       errorCount = 0;
       authErrorCount = 0;
 

@@ -58,7 +58,8 @@ const NAV: {
 function Badge({ count }: { count: number }) {
   if (!count) return null;
   return (
-    <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[9px] font-bold leading-none text-white tabular-nums">
+    // IMP-34-D03: счётчик — 18px высота и 11px текст (craft-floor: минимум 11px)
+    <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-destructive px-1 text-[11px] font-bold leading-none text-white tabular-nums">
       {count > 99 ? '99+' : count}
     </span>
   );

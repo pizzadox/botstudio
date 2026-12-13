@@ -16,10 +16,12 @@ import Supercluster from 'supercluster'; // IMP-23-MAP-02: кластериза�
 import {
   Archive,
   AlertTriangle, // hotfix op-map-mytko-secret: баннер нерасшифрованного пароля MyTKO
+  Building2, // IMP-34-B24: карточка «Битрикс24 · CRM» в карточке заявки
   CalendarDays,
   Check,
   ChevronDown,
   ChevronLeft,
+  ClipboardList, // IMP-34-D08: иконка типа «Другое» вместо эмодзи
   Clock,
   Copy,
   Crosshair,
@@ -32,6 +34,7 @@ import {
   MapPinned,
   MessageCircle,
   MessageSquare,
+  Package, // IMP-34-D08: иконка типа «КГМ» вместо эмодзи
   Phone,
   Play,
   Plus,
@@ -44,6 +47,7 @@ import {
   Users,
   Wand2, // IMP-26-07: кнопка «Автоназначить по городам»
   WifiOff,
+  type LucideIcon, // IMP-34-D08: тип для локальной карты иконок типов заявок
 } from 'lucide-react';
 import { api, getAuthToken } from '@/lib/client-api';
 import { cityButtons, composeAddress, SERVICE_CITIES } from '@/lib/cities';
@@ -58,12 +62,14 @@ import type {
   OrderMessageDto,
 } from '@/lib/studio-types';
 import {
+  B24_LEAD_BADGES, // IMP-34-B24: метки лида Битрикс24
   ORDER_STATUS_BADGES,
   ORDER_STATUS_LABELS,
   ORDER_TYPE_ICONS,
   ORDER_TYPE_LABELS,
   SOURCE_COLORS,
   SOURCE_LABELS,
+  b24BadgeKey, // IMP-34-B24: ключ бейджа лида по заявке
 } from '@/lib/studio-types';
 import {
   AlertDialog,
@@ -81,6 +87,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { MytkoBadge } from '@/components/studio/mytko-badge';
+import { EmptyState } from '@/components/studio/empty-state'; // IMP-34-D07: единый пустой state
 import {
   Dialog,
   DialogContent,
@@ -100,7 +107,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
-import { useToast } from '@/hooks/use-toast';
+import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
 type Tab = 'map' | 'active' | 'archive';
@@ -109,6 +116,14 @@ const ACTIVE_STATUSES = ['new', 'assigned', 'in_progress'];
 const ARCHIVE_STATUSES = ['completed', 'cancelled'];
 // Кап отрисовки списочного таба (по образцу areas-view IMP-26-09): сотни glass-строк = сотни backdrop-filter
 const RENDER_CAP = 200;
+
+/** IMP-34-D08: нарисованные иконки типов заявок (lucide) вместо эмодзи ORDER_TYPE_ICONS —
+ *  только для разметки, которую меняла волна 34; сама константа ORDER_TYPE_ICONS не тронута. */
+const ORDER_TYPE_LUCIDE: Record<string, LucideIcon> = {
+  waste: Truck,
+  kgm: Package,
+  other: ClipboardList,
+};
 
 /** Цвет маркера на карте */
 function markerColor(order: OrderDto): string {
@@ -197,6 +212,27 @@ function fmtAgo(ts: number, now: number): string {
   const m = Math.floor(s / 60);
   if (m < 60) return `${m} мин назад`;
   return `${Math.floor(m / 60)} ч назад`;
+}
+
+/** FE-34-02: чип свежести данных «обновлено N с назад» со своим 5-с тикером.
+ *  Раньше nowTs жил в OrdersView и каждые 5 с перерисовывал весь раздел (список, карту);
+ *  теперь тикает только этот span. */
+function SyncChip({ lastSyncAt }: { lastSyncAt: number | null }) {
+  const [nowTs, setNowTs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNowTs(Date.now()), 5000);
+    return () => clearInterval(t);
+  }, []);
+  if (lastSyncAt == null) return null;
+  return (
+    <span
+      role="status"
+      aria-label={`Данные обновлены: ${fmtAgo(lastSyncAt, nowTs)}`}
+      className="hidden text-[11px] text-muted-foreground sm:inline"
+    >
+      обновлено {fmtAgo(lastSyncAt, nowTs)}
+    </span>
+  );
 }
 
 /** Дедуп-слияние сообщений по id (append-only) + сортировка по createdAt.
@@ -762,14 +798,22 @@ function OrdersMap({
   }, []);
 
   // Маркеры заявок
-  const visible = orders.filter(
-    (o) => o.lat != null && o.lng != null && (showCompleted || ACTIVE_STATUSES.includes(o.status))
+  // IMP-34-FE-23/27: visible/visibleKey — useMemo (deps [orders, showCompleted]): раньше
+  // фильтрация и сериализация выполнялись на каждом рендере карты (движение, зум, кластеры)
+  const visible = useMemo(
+    () =>
+      orders.filter(
+        (o) => o.lat != null && o.lng != null && (showCompleted || ACTIVE_STATUSES.includes(o.status))
+      ),
+    [orders, showCompleted]
   );
   /** IMP-23-MAP-02: сериализованный ключ видимых точек — единая зависимость диффа
    *  маркеров и кластер-индекса; поллинг с неизменёнными данными ничего не перестраивает */
-  const visibleKey = visible
-    .map((o) => `${o.id}:${o.lat}:${o.lng}:${o.status}:${o.type}:${o.number}`)
-    .join('|');
+  const visibleKey = useMemo(
+    () =>
+      visible.map((o) => `${o.id}:${o.lat}:${o.lng}:${o.status}:${o.type}:${o.number}`).join('|'),
+    [visible]
+  );
 
   /**
    * «Spiderfy» совпадающих точек: несколько заявок с одним адресом геокодятся
@@ -1379,7 +1423,6 @@ function OrderChat({
   orderId: string;
   hasConversation: boolean;
 }) {
-  const { toast } = useToast();
   const [messages, setMessages] = useState<OrderMessageDto[]>([]);
   const [pending, setPending] = useState<PendingMessage[]>([]);
   /** FE22-06: получен ли первый ответ сервера — до него показываем скелетон, а не пустое состояние */
@@ -1644,7 +1687,6 @@ function CopyButton({
   label: string;
   className?: string;
 }) {
-  const { toast } = useToast();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -1753,7 +1795,6 @@ function OrderDetailDialog({
   /** IMP-24-FE1-02: открыть диалог управления экипажами */
   onOpenCrews: () => void;
 }) {
-  const { toast } = useToast();
   const [order, setOrder] = useState<OrderDto | null>(null);
   const [clientOrders, setClientOrders] = useState<OrderDto[]>([]);
   const [loading, setLoading] = useState(false);
@@ -1768,6 +1809,7 @@ function OrderDetailDialog({
   /** FE22-07: busy у кнопки-действия AlertDialog — двойной клик невозможен */
   const [deleting, setDeleting] = useState(false);
   const [mytkoBusy, setMytkoBusy] = useState(false);
+  const [b24Busy, setB24Busy] = useState(false); // IMP-34-B24: busy кнопки «Отправить в Битрикс24»
   // IMP-24-FE1-01: имя и телефон клиента — редактируемые (сохранение по blur)
   const [clientName, setClientName] = useState('');
   const [phone, setPhone] = useState('');
@@ -1816,6 +1858,11 @@ function OrderDetailDialog({
     }
   }, [open, orderId, load]);
 
+  // IMP-34-B24: смена заявки — сброс busy кнопки Битрикс24 (переключение по «Заказам клиента»)
+  useEffect(() => {
+    setB24Busy(false);
+  }, [orderId]);
+
   // IMP-24-FE1-04: кандидаты на совмещение с КП реестра — запрашиваются при открытии
   // карточки и после каждого изменения заявки (runGeocode/указание точки/патчи);
   // кэш по order.id+updatedAt, отмена при закрытии/переключении.
@@ -1844,8 +1891,13 @@ function OrderDetailDialog({
     return () => ac.abort();
   }, [open, order, botId]);
 
+  // IMP-34-FE-14: ref-гвард от двойного PATCH. Текстовые поля больше не disabled на время
+  //  сохранения (печать не «отваливается»), поэтому повторный вызов (blur + Enter, два клика)
+  //  возвращается раньше, чем уйдёт второй запрос; savingRef синхронен, в отличие от state.
+  const savingRef = useRef(false);
   const patch = async (data: Record<string, unknown>, successMsg?: string) => {
-    if (!orderId) return;
+    if (!orderId || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const d = await api<{ order: OrderDto }>(`/api/bots/${botId}/orders/${orderId}`, {
@@ -1863,6 +1915,7 @@ function OrderDetailDialog({
         variant: 'destructive',
       });
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -1980,6 +2033,33 @@ function OrderDetailDialog({
     }
   };
 
+  /** IMP-34-B24: передать заявку в CRM Битрикс24 лидом или обновить существующий лид.
+   *  Контракт 34-B1b: POST /api/bots/:botId/orders/:orderId/bitrix24/lead → 200 {order, b24LeadUrl}
+   *  или 4xx/502 {error, order?}; api() бросает Error с текстом ошибки сервера. */
+  const syncB24 = async () => {
+    if (!orderId || b24Busy) return;
+    setB24Busy(true);
+    try {
+      const d = await api<{ order: OrderDto; b24LeadUrl?: string | null }>(
+        `/api/bots/${botId}/orders/${orderId}/bitrix24/lead`,
+        { method: 'POST' }
+      );
+      setOrder(d.order);
+      onDataChanged();
+      toast({
+        title: order?.b24LeadId != null ? 'Лид обновлён' : `Лид №${d.order.b24LeadId} создан в Битрикс24`,
+      });
+    } catch (e) {
+      toast({
+        title: 'Не удалось передать заявку в Битрикс24',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      });
+    } finally {
+      setB24Busy(false);
+    }
+  };
+
   const hasManualPoint = order?.geoSource === 'manual';
 
   // IMP-25-22: желаемая дата не распознана парсером — превью-подсказка оператору
@@ -2017,12 +2097,17 @@ function OrderDetailDialog({
     }
   }
 
+  // IMP-34-D08: иконка типа для заголовка вместо эмодзи; IMP-34-B24: ключ бейджа лида
+  const TypeIcon = ORDER_TYPE_LUCIDE[order?.type ?? ''] ?? ClipboardList;
+  const b24Key = b24BadgeKey(order);
+
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="grid h-[100dvh] w-screen max-w-none grid-rows-[auto_1fr] gap-0 overflow-hidden rounded-none border-0 p-0 sm:h-[92dvh] sm:w-[calc(100%-2rem)] sm:max-w-4xl sm:rounded-xl sm:border md:h-[85vh]">
         <DialogHeader className="border-b px-4 py-3 pr-14 md:pl-5 md:pr-16">
           <DialogTitle className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-base">
-            <span className="shrink-0 text-lg">{order ? ORDER_TYPE_ICONS[order.type] : '📋'}</span>
+            {/* IMP-34-D08: иконка типа вместо эмодзи */}
+            <TypeIcon className="h-5 w-5 shrink-0 text-primary" aria-hidden />
             <span className="min-w-0 flex-1 truncate">
               {order ? `Заявка №${order.number} — ${ORDER_TYPE_LABELS[order.type] ?? ''}` : 'Заявка'}
             </span>
@@ -2112,7 +2197,7 @@ function OrderDetailDialog({
                       if (v !== (order.clientName ?? ''))
                         patch({ clientName: v || null }, 'Имя клиента сохранено');
                     }}
-                    disabled={saving}
+                    // IMP-34-FE-14: текстовые поля не блокируются на время сохранения (гвард — savingRef в patch)
                   />
                   <div className="flex items-center gap-1.5">
                     <Input
@@ -2128,7 +2213,6 @@ function OrderDetailDialog({
                         const v = phone.trim();
                         if (v !== (order.phone ?? '')) patch({ phone: v || null }, 'Телефон сохранён');
                       }}
-                      disabled={saving}
                     />
                     {order.phone && (
                       <a
@@ -2274,7 +2358,6 @@ function OrderDetailDialog({
                           patch({ wishDate }, 'Дата обновлена');
                         }
                       }}
-                      disabled={saving}
                     />
                     {/* IMP-25-22: превью распознавания свободного текста даты */}
                     {wishUnmatched && (
@@ -2301,6 +2384,8 @@ function OrderDetailDialog({
                             e.target.value ? 'Дата забора обновлена' : 'Дата забора очищена'
                           )
                         }
+                        // IMP-34-FE-14: date-инпут — дискретный контроль (как Select): остаётся disabled
+                        // на время сохранения, иначе второй выбор молча теряется за гардом savingRef
                         disabled={saving}
                         aria-label="Дата забора машины (точная дата)"
                       />
@@ -2327,7 +2412,6 @@ function OrderDetailDialog({
                       value={assignee}
                       placeholder="Бригада / водитель"
                       onChange={(e) => setAssignee(e.target.value)}
-                      disabled={saving}
                     />
                     <Button
                       size="sm"
@@ -2428,7 +2512,6 @@ function OrderDetailDialog({
                       onBlur={() => {
                         if (address !== (order.address ?? '')) patch({ address }, 'Адрес обновлён');
                       }}
-                      disabled={saving}
                     />
                   </div>
                   <div className="flex flex-wrap gap-2 pt-1">
@@ -2616,6 +2699,68 @@ function OrderDetailDialog({
                     </div>
                   </div>
                 )}
+                {/* IMP-34-B24: лид в CRM Битрикс24 — карточка рядом с MyTKO, видна всегда
+                    (не гейтится по mytkoEnabled: канал Битрикс24 настраивается отдельно) */}
+                <div className="space-y-1.5 rounded-xl border border-sky-200/70 bg-sky-50/40 p-3 dark:border-sky-500/30 dark:bg-sky-500/10">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      <Building2 className="h-3.5 w-3.5" aria-hidden /> Битрикс24 · CRM
+                    </h3>
+                    <span
+                      title={B24_LEAD_BADGES[b24Key].title}
+                      className={cn(
+                        'inline-flex h-5 shrink-0 items-center rounded-full border px-1.5 text-[11px] font-medium',
+                        B24_LEAD_BADGES[b24Key].cls
+                      )}
+                    >
+                      {B24_LEAD_BADGES[b24Key].label}
+                    </span>
+                  </div>
+                  {order.b24LeadId != null && (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                      <span className="font-medium tabular-nums">Лид №{order.b24LeadId}</span>
+                      {order.b24LeadStatus && (
+                        <span className="rounded-full border bg-background/60 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                          {order.b24LeadStatus}
+                        </span>
+                      )}
+                      {order.b24LeadUrl && (
+                        <a
+                          href={order.b24LeadUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-11 items-center text-xs font-medium text-primary underline underline-offset-2 sm:min-h-0"
+                        >
+                          Открыть в Битрикс24
+                        </a>
+                      )}
+                      {order.b24SyncAt && (
+                        <span className="text-[11px] text-muted-foreground">
+                          передано: {fmtDate(order.b24SyncAt)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {order.b24Error && (
+                    <p className="break-words text-xs font-medium text-destructive">Ошибка: {order.b24Error}</p>
+                  )}
+                  <div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-11 sm:h-8"
+                      disabled={b24Busy}
+                      onClick={syncB24}
+                    >
+                      {b24Busy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                      ) : (
+                        <Send className="h-3.5 w-3.5" aria-hidden />
+                      )}
+                      {order.b24LeadId != null ? 'Обновить лид' : 'Отправить в Битрикс24'}
+                    </Button>
+                  </div>
+                </div>
                 <div className="space-y-1">
                   <Label className="text-xs font-medium text-muted-foreground">Состав / объём</Label>
                   <div className="break-words text-sm">{order.size || '—'}</div>
@@ -2629,7 +2774,6 @@ function OrderDetailDialog({
                     value={comment}
                     placeholder="Заметки по заявке…"
                     onChange={(e) => setComment(e.target.value)}
-                    disabled={saving}
                   />
                   <Button
                     size="sm"
@@ -2720,7 +2864,6 @@ function CrewRow({
   /** IMP-26-07: сохранить город экипажа (null — «Без города»); PATCH уходит только с полем city */
   onPatchCity: (city: string | null) => void;
 }) {
-  const { toast } = useToast();
   const [name, setName] = useState(crew.name);
   const [phone, setPhone] = useState(crew.phone ?? '');
   const [busy, setBusy] = useState(false);
@@ -2873,7 +3016,6 @@ function CrewsManagerDialog({
   /** IMP-26-07: вызывается после успешного применения автоназначения */
   onApplied?: () => void;
 }) {
-  const { toast } = useToast();
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [creating, setCreating] = useState(false);
@@ -3443,7 +3585,6 @@ function NewOrderDialog({
   /** FE22-10: POST возвращает созданную заявку — её id сразу открываем в карточке */
   onCreated: (orderId: string) => void;
 }) {
-  const { toast } = useToast();
   const [saving, setSaving] = useState(false);
   const OTHER_CITY = '__other';
   const [form, setForm] = useState({
@@ -3520,9 +3661,22 @@ function NewOrderDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="waste">🚛 Вывоз отходов</SelectItem>
-                  <SelectItem value="kgm">📦 Вывоз КГМ</SelectItem>
-                  <SelectItem value="other">📋 Другое</SelectItem>
+                  {/* IMP-34-D08: нарисованные иконки типов вместо эмодзи */}
+                  <SelectItem value="waste">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Truck className="h-3.5 w-3.5" aria-hidden /> Вывоз отходов
+                    </span>
+                  </SelectItem>
+                  <SelectItem value="kgm">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Package className="h-3.5 w-3.5" aria-hidden /> Вывоз КГМ
+                    </span>
+                  </SelectItem>
+                  <SelectItem value="other">
+                    <span className="inline-flex items-center gap-1.5">
+                      <ClipboardList className="h-3.5 w-3.5" aria-hidden /> Другое
+                    </span>
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -3678,6 +3832,9 @@ const OrderRow = memo(
     /** IMP-25-20: переключить выбор строки */
     onToggleSelect?: (id: string, checked: boolean) => void;
   }) {
+    // IMP-34-D08: нарисованная иконка типа вместо эмодзи; IMP-34-B24: ключ бейджа лида Битрикс24
+    const TypeIcon = ORDER_TYPE_LUCIDE[order.type] ?? ClipboardList;
+    const b24Key = b24BadgeKey(order);
     return (
       /* IMP-25-20: карточка-строка обёрнута в div — чекбокс массового выбора живёт
          РЯДОМ с кнопкой строки (checkbox внутри button — невалидный HTML) */
@@ -3713,8 +3870,10 @@ const OrderRow = memo(
           >
             {order.number}
           </span>
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">
-            {ORDER_TYPE_ICONS[order.type]} {order.address || order.clientName || 'Без адреса'}
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-sm font-medium">
+            {/* IMP-34-D08: иконка типа вместо эмодзи (тот же смысл, единый штрих с остальными) */}
+            <TypeIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <span className="min-w-0 truncate">{order.address || order.clientName || 'Без адреса'}</span>
           </span>
           <Badge
             variant="outline"
@@ -3723,12 +3882,30 @@ const OrderRow = memo(
             {ORDER_STATUS_LABELS[order.status] ?? order.status}
           </Badge>
           {mytkoEnabled && <MytkoBadge status={order.mytkoStatus} />}
+          {/* IMP-34-B24: лид Битрикс24 — бейдж только когда лид уже есть или была ошибка
+              (без него строка не захламляется третьим «—»-бейджем); title — подсказка как у MytkoBadge */}
+          {b24Key !== 'none' && (
+            <span
+              title={B24_LEAD_BADGES[b24Key].title}
+              className={cn(
+                'inline-flex h-4 shrink-0 items-center rounded-full border px-1.5 text-[11px] font-medium',
+                B24_LEAD_BADGES[b24Key].cls
+              )}
+            >
+              {B24_LEAD_BADGES[b24Key].label}
+            </span>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-10 text-[11px] text-muted-foreground">
           {order.clientName && <span className="font-medium">{order.clientName}</span>}
           {order.phone && <span>{order.phone}</span>}
           {order.size && <span>{order.size}</span>}
-          {order.wishDate && <span>🗓 {order.wishDate}</span>}
+          {/* IMP-34-D08: иконка-календарь вместо эмодзи 🗓 */}
+          {order.wishDate && (
+            <span className="flex items-center gap-0.5">
+              <CalendarDays className="h-3 w-3 shrink-0" aria-hidden /> {order.wishDate}
+            </span>
+          )}
           {/* IMP-24-FE1-02/06: экипаж и КП реестра — маленькие бейджи в мета-строке */}
           {order.crew?.name && (
             <span
@@ -3789,12 +3966,15 @@ const OrderRow = memo(
     a.order.mytkoStatus === b.order.mytkoStatus &&
     a.order.crewId === b.order.crewId &&
     a.order.crew?.name === b.order.crew?.name &&
-    a.order.areaLkCode === b.order.areaLkCode
+    a.order.areaLkCode === b.order.areaLkCode &&
+    a.order.b24LeadId === b.order.b24LeadId && // IMP-34-B24: бейдж лида Битрикс24
+    a.order.b24Error === b.order.b24Error
 );
 
 // ─── Главный вид раздела «Заявки» ────────────────────────────────────────────
 
-export default function OrdersView({
+// IMP-34-FE-23/27: корневой компонент — memo (export default memo(OrdersView) в конце файла)
+function OrdersView({
   bot,
   onBack,
   focusOrderId,
@@ -3812,7 +3992,6 @@ export default function OrdersView({
   /** IMP-26-06: очистить фокус в app-root после принятия */
   onKpFocusConsumed?: () => void;
 }) {
-  const { toast } = useToast();
   const [orders, setOrders] = useState<OrderDto[]>([]);
   const [loading, setLoading] = useState(true);
   // IMP-F14: вкладка/фильтры/поиск сохраняются в localStorage (bstudio.orders.*)
@@ -3841,6 +4020,7 @@ export default function OrdersView({
     typeof window === 'undefined' ? '' : (readStored('bstudio.orders.search') ?? '')
   );
   const [newOpen, setNewOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false); // IMP-34-D04: disclose фильтров на <sm
   const [mytkoEnabled, setMytkoEnabled] = useState(false);
   /** FE22-10: busy кнопки экспорта CSV */
   const [exporting, setExporting] = useState(false);
@@ -3851,7 +4031,6 @@ export default function OrdersView({
   // заявки/карта работают, но интеграция требует перезадать пароль
   const [mytkoAuthError, setMytkoAuthError] = useState<string | null>(null);
   const failStreakRef = useRef(0);
-  const [nowTs, setNowTs] = useState(() => Date.now());
   // IMP-24-FE1-02: справочник экипажей (общий для карточки заявки и диалога управления)
   const [crews, setCrews] = useState<CrewDto[]>([]);
   const [crewsOpen, setCrewsOpen] = useState(false);
@@ -3874,6 +4053,29 @@ export default function OrdersView({
   const [bulkApplying, setBulkApplying] = useState(false);
   /** IMP-25-20: пачка, ожидающая подтверждения (массовый финальный статус) */
   const [bulkConfirm, setBulkConfirm] = useState<{ ids: string[]; status: string } | null>(null);
+
+  /** IMP-34-FE-23/27: обработчики смены вкладки/фильтров — вместе со значением сбрасывают
+   *  массовый выбор (IMP-25-20, IMP-25-REV-7); раньше это делали два эффекта после рендера */
+  const changeTab = useCallback((t: Tab) => {
+    setTab(t);
+    setSelectedIds(new Set());
+  }, []);
+  const changeSearch = useCallback((v: string) => {
+    setSearch(v);
+    setSelectedIds(new Set());
+  }, []);
+  const changeTypeFilter = useCallback((v: 'all' | 'waste' | 'kgm') => {
+    setTypeFilter(v);
+    setSelectedIds(new Set());
+  }, []);
+  const changeDateFilter = useCallback((v: 'today' | 'week' | 'all') => {
+    setDateFilter(v);
+    setSelectedIds(new Set());
+  }, []);
+  const changeCrewFilter = useCallback((v: string) => {
+    setCrewFilter(v);
+    setSelectedIds(new Set());
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -3922,41 +4124,18 @@ export default function OrdersView({
     };
   }, [load]);
 
-  // Тикер для чипа «обновлено N с назад» (лёгкий, раз в 5 с)
-  useEffect(() => {
-    const t = setInterval(() => setNowTs(Date.now()), 5000);
-    return () => clearInterval(t);
-  }, []);
-
-  // IMP-F14: запись UI-состояния в localStorage
+  // IMP-34-FE-23/27: один эффект записи UI-состояния в localStorage вместо шести
+  // (IMP-F14 + IMP-25-21: tab / typeFilter / dateFilter / showCompleted / search / crewFilter).
+  // Тикер «обновлено N с назад» (IMP-34-FE-02) переехал в SyncChip; сброс массового выбора
+  // (IMP-25-20, IMP-25-REV-7) — в обработчики changeTab/change*Filter выше.
   useEffect(() => {
     writeStored('bstudio.orders.tab', tab);
-  }, [tab]);
-  useEffect(() => {
     writeStored('bstudio.orders.typeFilter', typeFilter);
-  }, [typeFilter]);
-  useEffect(() => {
     writeStored('bstudio.orders.dateFilter', dateFilter);
-  }, [dateFilter]);
-  useEffect(() => {
     writeStored('bstudio.orders.showCompleted', showCompleted ? '1' : '0');
-  }, [showCompleted]);
-  useEffect(() => {
     writeStored('bstudio.orders.search', search);
-  }, [search]);
-  // IMP-25-21: фильтр экипажа переживает перезагрузку (bstudio.orders.crewFilter)
-  useEffect(() => {
     writeStored('bstudio.orders.crewFilter', crewFilter);
-  }, [crewFilter]);
-  // IMP-25-20: смена вкладки сбрасывает массовый выбор (невидимые выбранные строки путают)
-  useEffect(() => {
-    setSelectedIds(new Set());
-  }, [tab]);
-  // IMP-25-REV-7: смена поиска/фильтров тоже сбрасывает массовый выбор —
-  // иначе «Применить» бьёт по строкам, которых пользователь уже не видит
-  useEffect(() => {
-    setSelectedIds(new Set());
-  }, [search, typeFilter, dateFilter, crewFilter]);
+  }, [tab, typeFilter, dateFilter, showCompleted, search, crewFilter]);
 
   // IMP-24-FE1-02: справочник экипажей — без поллинга; обновляем при открытии
   // карточки заявки и диалога управления (ошибки не критичны)
@@ -3993,13 +4172,13 @@ export default function OrdersView({
   useEffect(() => {
     if (!focusOrderId) return;
     setShowCompleted(true);
-    setTab('map');
+    changeTab('map');
     setPlacementId(null);
     setDialogOpen(false);
     setSelectedId(focusOrderId);
     setFocus((f) => ({ id: focusOrderId, tick: (f?.tick ?? 0) + 1 }));
     onFocusConsumed?.();
-  }, [focusOrderId, onFocusConsumed]);
+  }, [focusOrderId, onFocusConsumed, changeTab]);
 
   // IMP-26-06: «Показать на карте» из реестра КП (эффект-близнец focusOrderId):
   // карта + KpDialog сразу (адрес/координаты); без выбранной заявки KpDialog честно
@@ -4007,7 +4186,7 @@ export default function OrdersView({
   // по той же КП срабатывает снова; координаты дублируются в kpFocusTarget (см. выше)
   useEffect(() => {
     if (!kpFocusArea) return;
-    setTab('map');
+    changeTab('map');
     setSelectedId(null);
     setDialogOpen(false);
     setPlacementId(null);
@@ -4015,7 +4194,7 @@ export default function OrdersView({
     setKpDialogArea(kpFocusArea);
     setKpFocusTick((t) => t + 1);
     onKpFocusConsumed?.();
-  }, [kpFocusArea, onKpFocusConsumed]);
+  }, [kpFocusArea, onKpFocusConsumed, changeTab]);
 
   // IMP-26-REV-4: при уходе с вкладки карты сбрасываем фокус-тик — OrdersMap размонтируется,
   // его tickRef обнуляется; без сброса возврат на карту перелетал бы к последней КП повторно.
@@ -4034,9 +4213,9 @@ export default function OrdersView({
     setDialogOpen(false);
     setSelectedId(null);
     setPlacementId(null);
-    setTab('map');
+    changeTab('map');
     setFocus((f) => ({ id, tick: (f?.tick ?? 0) + 1 }));
-  }, []);
+  }, [changeTab]);
 
   const placeRequest = useCallback(
     (orderId: string) => {
@@ -4044,12 +4223,12 @@ export default function OrdersView({
       setDialogOpen(false);
       setSelectedId(null);
       setPlacementId(orderId);
-      setTab('map');
+      changeTab('map');
       toast({
         title: `Кликните по карте — укажу точку заявки №${order?.number ?? ''}`,
       });
     },
-    [orders, toast]
+    [orders, toast, changeTab]
   );
 
   const placeOnMap = useCallback(
@@ -4330,13 +4509,15 @@ export default function OrdersView({
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Хедер */}
       {/* IMP-28-FED: шапка раздела — плотное стекло (гайд w28 §5); border-b оставлен для кромки */}
-      <div className="flex flex-wrap items-center gap-2 glass-strong border-b px-3 py-2.5 sm:px-4 sm:py-3">
-        <Button variant="ghost" size="icon" className="h-11 w-11 sm:h-8 sm:w-8 shrink-0" onClick={onBack} aria-label="Назад к дашборду">
-          <ChevronLeft className="h-4 w-4" />
+      {/* IMP-34-D01: тач-таргеты 44px на мобиле, бот-бейдж 120/180, полная подпись «Новая заявка».
+          flex-wrap оставлен: без него полная подпись кнопки + бейджи не помещаются в 360–900px */}
+      <div className="flex flex-wrap items-center gap-2 glass-strong border-b px-3 py-2.5 sm:gap-3 sm:px-4 sm:py-3">
+        <Button variant="ghost" size="icon" className="h-11 w-11 sm:h-9 sm:w-9 shrink-0" onClick={onBack} aria-label="Назад к дашборду">
+          <ChevronLeft className="h-4 w-4" aria-hidden />
         </Button>
-        <MapPin className="h-5 w-5 shrink-0 text-primary" aria-hidden />
+        <MapPin className="h-5 w-5 shrink-0 text-primary sm:h-6 sm:w-6" aria-hidden />
         <h1 className="shrink-0 text-lg font-bold tracking-tight sm:text-2xl">Заявки</h1>
-        <Badge variant="secondary" className="max-w-[130px] truncate sm:max-w-[180px]">
+        <Badge variant="secondary" className="max-w-[120px] truncate sm:max-w-[180px]">
           {bot.name}
         </Badge>
         {newCount > 0 && (
@@ -4345,21 +4526,16 @@ export default function OrdersView({
           </Badge>
         )}
         <div className="ml-auto flex items-center gap-2">
-          {lastSyncAt != null && !connLost && (
-            <span
-              role="status"
-              aria-label={`Данные обновлены: ${fmtAgo(lastSyncAt, nowTs)}`}
-              className="hidden text-[11px] text-muted-foreground sm:inline"
-            >
-              обновлено {fmtAgo(lastSyncAt, nowTs)}
-            </span>
-          )}
-          <Button variant="outline" size="sm" className="h-11 sm:h-8" onClick={load} aria-label="Обновить список заявок">
-            <RefreshCw className="h-3.5 w-3.5" />
+          {/* IMP-34-FE-02: тикер «обновлено N с назад» живёт в SyncChip — раздел не перерисовывается каждые 5 с */}
+          {!connLost && <SyncChip lastSyncAt={lastSyncAt} />}
+          <Button variant="outline" size="sm" className="h-11 sm:h-9" onClick={load} aria-label="Обновить список заявок">
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden />
             <span className="hidden sm:inline">Обновить</span>
           </Button>
-          <Button size="sm" className="h-11 sm:h-8" onClick={() => setNewOpen(true)}>
-            <Plus className="h-4 w-4" aria-hidden /> <span className="hidden sm:inline">Новая</span> Заявка
+          {/* IMP-34-D01: «Новая заявка» всегда полной подписью (иконка + текст) — короткая
+              «Заявка» дублировала заголовок раздела */}
+          <Button size="sm" className="h-11 shrink-0 sm:h-9" onClick={() => setNewOpen(true)}>
+            <Plus className="h-4 w-4" aria-hidden /> Новая заявка
           </Button>
         </div>
       </div>
@@ -4393,7 +4569,7 @@ export default function OrdersView({
       {/* Фильтры */}
       {/* IMP-28-FED: фильтр-бар — плотное стекло (гайд w28 §5); border-b оставлен для кромки */}
       <div className="flex flex-wrap items-center gap-2 glass-strong border-b px-3 py-2 sm:px-4">
-        <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
+        <Tabs value={tab} onValueChange={(v) => changeTab(v as Tab)}>
           {/* IMP-29-INT: триггер наследует высоту списка минус p-1 — на мобиле список 52px даёт тап ~44px */}
           <TabsList className="h-[52px] sm:h-9">
             <TabsTrigger value="map" className="text-xs">
@@ -4408,99 +4584,129 @@ export default function OrdersView({
             </TabsTrigger>
           </TabsList>
         </Tabs>
-        <Select value={typeFilter} onValueChange={(v) => setTypeFilter(v as 'all' | 'waste' | 'kgm')}>
-          {/* IMP-29-INT: data-[size=default] у примитива бьёт plain h-11 (специфичность) — оверрайдим тем же вариантом */}
-          {/* IMP-33-02: симметрично соседу «Фильтр по экипажу» — SelectTrigger без доступного имени */}
-          <SelectTrigger className="data-[size=default]:h-11 w-[140px] sm:data-[size=default]:h-9 sm:w-[150px]" aria-label="Фильтр по типу заявки">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Все типы</SelectItem>
-            <SelectItem value="waste">🚛 отходы</SelectItem>
-            <SelectItem value="kgm">📦 КГМ</SelectItem>
-          </SelectContent>
-        </Select>
-        {/* IMP-25-21: фильтр по экипажу */}
-        <Select value={crewFilter} onValueChange={setCrewFilter}>
-          <SelectTrigger className="data-[size=default]:h-11 w-[140px] sm:data-[size=default]:h-9 sm:w-[160px]" aria-label="Фильтр по экипажу">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Все экипажи</SelectItem>
-            <SelectItem value="none">Без экипажа</SelectItem>
-            {crewsSorted.map((c) => (
-              <SelectItem key={c.id} value={c.id}>
-                {c.name}
-                {!c.active && ' (неактивен)'}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {/* FE22-03: фильтр по дате создания (клиентский, persist bstudio.orders.dateFilter) */}
-        <div className="flex items-center gap-1" role="group" aria-label="Фильтр по дате создания">
-          {(
-            [
-              { v: 'today', label: 'Сегодня' },
-              { v: 'week', label: '7 дней' },
-              { v: 'all', label: 'Всё' },
-            ] as const
-          ).map((d) => (
-            <button
-              key={d.v}
-              type="button"
-              onClick={() => setDateFilter(d.v)}
-              aria-pressed={dateFilter === d.v}
-              className={cn(
-                'h-11 sm:h-8 rounded-full px-3 sm:px-2.5 text-xs font-medium transition-colors',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
-                dateFilter === d.v
-                  ? 'border border-transparent bg-primary text-primary-foreground'
-                  : 'border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
-              )}
-            >
-              {d.label}
-            </button>
-          ))}
-        </div>
-        {/* FE22-10: экспорт CSV — готовый файл с сервера, с учётом фильтра дат */}
+        {/* IMP-34-D04: на <sm фильтры (тип / экипаж / даты / CSV / «выполненные») спрятаны за
+            «Фильтры» — первая строка остаётся «вкладки + поиск»; на sm+ всё видно как раньше */}
         <Button
+          type="button"
           variant="outline"
           size="sm"
-          className="h-11 sm:h-8"
-          onClick={exportCsv}
-          disabled={exporting}
-          aria-label="Экспорт заявок в CSV"
+          className="h-11 sm:hidden"
+          aria-expanded={filtersOpen}
+          aria-controls="orders-filters"
+          onClick={() => setFiltersOpen((v) => !v)}
         >
-          {exporting ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Download className="h-3.5 w-3.5" />
-          )}
-          <span className="hidden sm:inline">CSV</span>
+          Фильтры
+          <ChevronDown className={cn('h-4 w-4 transition-transform', filtersOpen && 'rotate-180')} aria-hidden />
         </Button>
-        {tab === 'map' && (
-          <Label
-            htmlFor="orders-show-completed"
-            className="flex h-11 cursor-pointer select-none items-center gap-1.5 text-xs font-normal text-muted-foreground sm:h-4"
+        <div
+          id="orders-filters"
+          className={cn('flex-wrap items-center gap-2', filtersOpen ? 'flex w-full sm:w-auto' : 'hidden sm:flex')}
+        >
+          <Select value={typeFilter} onValueChange={changeTypeFilter}>
+            {/* IMP-29-INT: data-[size=default] у примитива бьёт plain h-11 (специфичность) — оверрайдим тем же вариантом */}
+            {/* IMP-33-02: симметрично соседу «Фильтр по экипажу» — SelectTrigger без доступного имени */}
+            <SelectTrigger className="data-[size=default]:h-11 w-[140px] sm:data-[size=default]:h-9 sm:w-[150px]" aria-label="Фильтр по типу заявки">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Все типы</SelectItem>
+              {/* IMP-34-D08: нарисованные иконки типов вместо эмодзи */}
+              <SelectItem value="waste">
+                <span className="inline-flex items-center gap-1.5">
+                  <Truck className="h-3.5 w-3.5" aria-hidden /> отходы
+                </span>
+              </SelectItem>
+              <SelectItem value="kgm">
+                <span className="inline-flex items-center gap-1.5">
+                  <Package className="h-3.5 w-3.5" aria-hidden /> КГМ
+                </span>
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          {/* IMP-25-21: фильтр по экипажу */}
+          <Select value={crewFilter} onValueChange={changeCrewFilter}>
+            <SelectTrigger className="data-[size=default]:h-11 w-[140px] sm:data-[size=default]:h-9 sm:w-[160px]" aria-label="Фильтр по экипажу">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Все экипажи</SelectItem>
+              <SelectItem value="none">Без экипажа</SelectItem>
+              {crewsSorted.map((c) => (
+                <SelectItem key={c.id} value={c.id}>
+                  {c.name}
+                  {!c.active && ' (неактивен)'}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {/* FE22-03: фильтр по дате создания (клиентский, persist bstudio.orders.dateFilter) */}
+          <div className="flex items-center gap-1" role="group" aria-label="Фильтр по дате создания">
+            {(
+              [
+                { v: 'today', label: 'Сегодня' },
+                { v: 'week', label: '7 дней' },
+                { v: 'all', label: 'Всё' },
+              ] as const
+            ).map((d) => (
+              <button
+                key={d.v}
+                type="button"
+                onClick={() => changeDateFilter(d.v)}
+                aria-pressed={dateFilter === d.v}
+                className={cn(
+                  // IMP-34-D02: неактивный чип — приглушённая рамка/фон и primary-тинт на hover
+                  'inline-flex h-11 items-center rounded-full px-3 text-xs font-medium transition-colors sm:h-8',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+                  dateFilter === d.v
+                    ? 'border border-transparent bg-primary text-primary-foreground'
+                    : 'border border-border/60 bg-background/50 text-muted-foreground hover:bg-primary/10 hover:text-foreground dark:bg-white/5 dark:hover:bg-primary/15'
+                )}
+              >
+                {d.label}
+              </button>
+            ))}
+          </div>
+          {/* FE22-10: экспорт CSV — готовый файл с сервера, с учётом фильтра дат */}
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-11 sm:h-8"
+            onClick={exportCsv}
+            disabled={exporting}
+            aria-label="Экспорт заявок в CSV"
           >
-            <Checkbox
-              id="orders-show-completed"
-              checked={showCompleted}
-              onCheckedChange={(v) => setShowCompleted(v === true)}
-              aria-label="Показывать выполненные заявки на карте"
-            />
-            выполненные на карте
-          </Label>
-        )}
-        <div className="relative ml-auto w-full sm:w-56">
-          <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            {exporting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">CSV</span>
+          </Button>
+          {tab === 'map' && (
+            <Label
+              htmlFor="orders-show-completed"
+              className="flex h-11 cursor-pointer select-none items-center gap-1.5 text-xs font-normal text-muted-foreground sm:h-4"
+            >
+              <Checkbox
+                id="orders-show-completed"
+                checked={showCompleted}
+                onCheckedChange={(v) => setShowCompleted(v === true)}
+                aria-label="Показывать выполненные заявки на карте"
+              />
+              выполненные на карте
+            </Label>
+          )}
+        </div>
+        {/* IMP-34-D04: поиск — последняя строка на <sm (под «вкладки + Фильтры»), на sm+ справа как раньше */}
+        <div className="relative order-last w-full sm:order-none sm:ml-auto sm:w-56">
+          <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <Input
-            className="h-9 pl-8"
+            className="h-11 pl-8 sm:h-9"
             type="search"
             aria-label="Поиск заявок по номеру, адресу, клиенту, телефону, экипажу или КП" // IMP-25-21
             placeholder="№, адрес, клиент, экипаж, КП…"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => changeSearch(e.target.value)}
           />
         </div>
       </div>
@@ -4624,24 +4830,23 @@ export default function OrdersView({
                 ))}
               </div>
             ) : listOrders.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-muted-foreground">
-                <div
-                  className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary"
-                  aria-hidden
-                >
-                  {tab === 'active' ? <MapPin className="h-7 w-7" /> : <Archive className="h-7 w-7" />}
-                </div>
-                <p className="max-w-sm text-sm">
-                  {tab === 'active'
-                    ? 'Активных заявок нет. Клиенты оформляют заявки в боте — или создайте первую вручную.'
-                    : 'Архив пуст: выполненные и отменённые заявки появятся здесь.'}
-                </p>
+              /* IMP-34-D07: единый пустой state (EmptyState, агент 34-B4) вместо локальной вёрстки;
+                 кнопка — 44px на мобиле */
+              <EmptyState
+                icon={tab === 'active' ? MapPin : Archive}
+                title={tab === 'active' ? 'Активных заявок нет' : 'Архив пуст'}
+                hint={
+                  tab === 'active'
+                    ? 'Клиенты оформляют заявки в боте — или создайте первую вручную.'
+                    : 'Выполненные и отменённые заявки появятся здесь.'
+                }
+              >
                 {tab === 'active' && (
-                  <Button size="sm" onClick={() => setNewOpen(true)}>
+                  <Button size="sm" variant="outline" className="h-11 sm:h-8" onClick={() => setNewOpen(true)}>
                     <Plus className="h-4 w-4" aria-hidden /> Создать заявку
                   </Button>
                 )}
-              </div>
+              </EmptyState>
             ) : (
               <>
                 {/* Честный кап отрисовки: подпись над списком (по образцу areas-view) */}
@@ -4759,3 +4964,7 @@ export default function OrdersView({
     </div>
   );
 }
+
+// IMP-34-FE-23/27: memo на корневом компоненте раздела — перерисовка app-root (поллинг
+// уведомлений, чужие вкладки) не рендерит «Заявки», пока props и внутреннее состояние не изменились
+export default memo(OrdersView);

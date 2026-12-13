@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden';
 import {
   AlertTriangle,
@@ -8,6 +8,7 @@ import {
   ArrowLeftRight,
   ArrowUpFromLine,
   Bot,
+  Building2,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -69,11 +70,13 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
+// IMP-34-B2: общее пустое состояние студии (компонент заводит 34-B4)
+import { EmptyState } from '@/components/studio/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { useToast } from '@/hooks/use-toast';
+import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
 const CHANNEL_META: Record<
@@ -108,9 +111,19 @@ const CHANNEL_META: Record<
     hint: 'Демо-чат не требует токенов. Скопируйте URL и обращайтесь к нему с сайта — или протестируйте бота прямо здесь, как это увидят посетители.',
     tokenLabel: 'Токен не требуется',
   },
+  // IMP-34-B24: Битрикс24 — входящий вебхук + бот на long polling (публичный URL не нужен)
+  bitrix24: {
+    label: 'Битрикс24',
+    icon: Building2,
+    color: 'bg-sky-500/10 text-sky-700 dark:bg-sky-500/15 dark:text-sky-400',
+    hint: '1. В Битрикс24: Профиль → Разработчикам → Другое → Входящий вебхук\n2. Отметьте права: Чат-боты (imbot), CRM, Мессенджер (im)\n3. Скопируйте URL вида https://ваш-портал.bitrix24.ru/rest/1/xxxxxx/ и вставьте сюда\n4. «Подключить»: студия проверит вебхук и зарегистрирует бота «Чат-боты 2.0» (long polling, публичный URL не нужен)\n5. Найдите бота в Мессенджере Битрикс24 и напишите ему — диалог появится в «Входящих». Заявки можно передавать в CRM кнопкой в карточке заявки.',
+    tokenLabel: 'URL входящего вебхука',
+  },
 };
 
-export default function ChannelsView({
+// IMP-34-B2: экспорт обёрнут в memo — app-root стабилизирует колбэки, повторный
+// рендер родителя больше не перерисовывает список каналов
+function ChannelsView({
   bot,
   onBack,
   onOpenEditor,
@@ -119,7 +132,6 @@ export default function ChannelsView({
   onBack: () => void;
   onOpenEditor: () => void;
 }) {
-  const { toast } = useToast();
   const [channels, setChannels] = useState<ChannelItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [addOpen, setAddOpen] = useState(false);
@@ -136,6 +148,12 @@ export default function ChannelsView({
   const [origin, setOrigin] = useState('');
   // Подтверждение удаления (AlertDialog): state-target + open={!!target}
   const [deleteTarget, setDeleteTarget] = useState<ChannelItem | null>(null);
+  // IMP-FE-34-16: синхронные guard'ы от двойного submit / переключения / удаления —
+  // state обновляется только после re-render, клик до него успевал запустить второй запрос
+  const busyRef = useRef(false);
+  const pendingIdRef = useRef<string | null>(null);
+  const deletingRef = useRef(false);
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -154,6 +172,9 @@ export default function ChannelsView({
   }, [load]);
 
   const createChannel = async () => {
+    // IMP-FE-34-16: синхронный guard — Enter/двойной клик до re-render не запускают второй POST
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       await api(`/api/bots/${bot.id}/channels`, {
@@ -164,21 +185,29 @@ export default function ChannelsView({
       setTitle('');
       setToken('');
       setPhone('');
-      toast({ title: 'Канал добавлен' });
+      // IMP-34-B24: для Битрикс24 «Подключить» — это проверка вебхука и регистрация бота
+      toast({ title: type === 'bitrix24' ? 'Канал Битрикс24 подключён' : 'Канал добавлен' });
       load();
     } catch (e) {
       toast({ title: 'Ошибка', description: e instanceof Error ? e.message : '', variant: 'destructive' });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
   const toggleActive = async (ch: ChannelItem, active: boolean) => {
+    // IMP-FE-34-16: пока PUT по каналу в полёте — повторное переключение игнорируется,
+    // оптимистичного обновления нет (Switch остаётся на прежнем положении)
+    if (pendingIdRef.current === ch.id) return;
+    pendingIdRef.current = ch.id;
     setChannels((cs) => cs.map((c) => (c.id === ch.id ? { ...c, active } : c)));
     try {
       await api(`/api/channels/${ch.id}`, { method: 'PUT', body: JSON.stringify({ active }) });
     } catch {
       load();
+    } finally {
+      pendingIdRef.current = null;
     }
   };
 
@@ -200,12 +229,26 @@ export default function ChannelsView({
   };
 
   const deleteChannel = async (ch: ChannelItem) => {
+    // IMP-FE-34-16: диалог закрывается только после ответа сервера; 404 = канал уже удалён
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
     try {
       await api(`/api/channels/${ch.id}`, { method: 'DELETE' });
+      setDeleteTarget(null);
       toast({ title: 'Канал удалён' });
       load();
-    } catch {
-      toast({ title: 'Не удалось удалить', variant: 'destructive' });
+    } catch (e) {
+      if ((e as { status?: number }).status === 404) {
+        setDeleteTarget(null);
+        toast({ title: 'Канал уже удалён' });
+        load();
+      } else {
+        toast({ title: 'Не удалось удалить', variant: 'destructive' });
+      }
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
     }
   };
 
@@ -228,404 +271,459 @@ export default function ChannelsView({
   const embedSnippet = (ch: ChannelItem) =>
     `<iframe src="${origin}/w/${ch.secret}" style="position:fixed;right:16px;bottom:16px;width:400px;max-width:calc(100vw - 32px);height:560px;max-height:calc(100dvh - 32px);border:0;border-radius:16px;box-shadow:0 12px 40px rgba(0,0,0,.25);z-index:2147483000" title="Чат поддержки"></iframe>`;
 
+  // IMP-34-B24: Битрикс24 — в поле токена URL вебхука (обязан начинаться с http),
+  // у остальных типов — непустой токен; демо-чату токен не нужен
+  const tokenReady =
+    type === 'web' || (type === 'bitrix24' ? token.trim().startsWith('http') : token.trim().length > 0);
+
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto space-y-6 p-4 sm:p-6 lg:p-8">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <Button variant="ghost" size="icon" className="h-11 w-11 sm:h-8 sm:w-8" onClick={onBack} aria-label="Назад">
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-          <div>
-            <h1 className="flex items-center gap-2 text-lg font-bold tracking-tight sm:text-2xl">
-              <Plug className="h-6 w-6 text-primary" /> Каналы
-            </h1>
-            <p className="text-sm text-muted-foreground">Подключение бота «{bot.name}» к мессенджерам</p>
-          </div>
+    // IMP-34-D16: каркас как у списочных представлений — фиксированная glass-шапка,
+    // прокручивается только контент (шапка с кнопкой «Назад» всегда на месте)
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center gap-2 border-b glass-strong px-3 py-2.5 sm:gap-3 sm:px-4 sm:py-3">
+        <Button variant="ghost" size="icon" className="h-11 w-11 sm:h-9 sm:w-9 shrink-0" onClick={onBack} aria-label="Назад">
+          <ChevronLeft className="h-4 w-4" />
+        </Button>
+        <Plug className="h-5 w-5 shrink-0 text-primary sm:h-6 sm:w-6" aria-hidden />
+        <div className="min-w-0 flex-1">
+          <h1 className="text-lg font-bold tracking-tight sm:text-2xl">Каналы</h1>
+          <p className="truncate text-xs text-muted-foreground sm:text-sm">
+            Подключение бота «{bot.name}» к мессенджерам и CRM
+          </p>
         </div>
-        <Button onClick={() => { setType('telegram'); setAddOpen(true); }}>
-          <Plus className="h-4 w-4" /> Подключить канал
+        {/* IMP-34-D16: на мобильном — только иконка (тач ≥44px), подпись скрыта */}
+        <Button
+          className="shrink-0"
+          onClick={() => { setType('telegram'); setAddOpen(true); }}
+          aria-label="Подключить канал"
+        >
+          <Plus className="h-4 w-4" aria-hidden /> <span className="hidden sm:inline">Подключить канал</span>
         </Button>
       </div>
 
-      {bot.status !== 'published' && (
-        /* IMP-28-FEB: amber-alert — tint-стекло (500/10-15) */
-        <Alert className="border-amber-500/30 bg-amber-500/10 dark:border-amber-500/30 dark:bg-amber-500/15">
-          <Info className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-          <AlertTitle className="text-amber-800 dark:text-amber-300">Бот ещё не опубликован</AlertTitle>
-          <AlertDescription className="text-amber-700 dark:text-amber-300/80">
-            Каналы сохранят настройки, но отвечать они начнут после публикации бота в{' '}
-            <button className="font-medium underline underline-offset-2" onClick={onOpenEditor}>
-              конструкторе
-            </button>
-            .
-          </AlertDescription>
-        </Alert>
-      )}
+      <div className="min-h-0 flex-1 overflow-y-auto space-y-6 p-4 sm:p-6 lg:p-8">
+        {bot.status !== 'published' && (
+          /* IMP-28-FEB: amber-alert — tint-стекло (500/10-15) */
+          <Alert className="border-amber-500/30 bg-amber-500/10 dark:border-amber-500/30 dark:bg-amber-500/15">
+            <Info className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+            <AlertTitle className="text-amber-800 dark:text-amber-300">Бот ещё не опубликован</AlertTitle>
+            <AlertDescription className="text-amber-700 dark:text-amber-300/80">
+              Каналы сохранят настройки, но отвечать они начнут после публикации бота в{' '}
+              <button className="font-medium underline underline-offset-2" onClick={onOpenEditor}>
+                конструкторе
+              </button>
+              .
+            </AlertDescription>
+          </Alert>
+        )}
 
-      {loading ? (
-        <div className="space-y-4" role="status" aria-live="polite">
-          <p className="sr-only">Загрузка каналов…</p>
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="rounded-xl border bg-card p-4">
-                <div className="flex items-center gap-3">
-                  <Skeleton className="h-10 w-10 rounded-xl" />
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <Skeleton className="h-4 w-2/3" />
-                    <Skeleton className="h-3 w-1/3" />
+        {loading ? (
+          <div className="space-y-4" role="status" aria-live="polite">
+            <p className="sr-only">Загрузка каналов…</p>
+            {/* IMP-34-D15: сетка — 1 колонка на мобильном, 2 от sm, 3 только на 2xl */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 2xl:grid-cols-3">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="rounded-xl border bg-card p-4">
+                  <div className="flex items-center gap-3">
+                    <Skeleton className="h-10 w-10 rounded-xl" />
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <Skeleton className="h-4 w-2/3" />
+                      <Skeleton className="h-3 w-1/3" />
+                    </div>
+                  </div>
+                  <Skeleton className="mt-4 h-9 w-full" />
+                  <div className="mt-3 flex gap-2">
+                    <Skeleton className="h-8 flex-1" />
+                    <Skeleton className="h-8 w-9" />
                   </div>
                 </div>
-                <Skeleton className="mt-4 h-9 w-full" />
-                <div className="mt-3 flex gap-2">
-                  <Skeleton className="h-8 flex-1" />
-                  <Skeleton className="h-8 w-9" />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : channels.length === 0 ? (
-        <Card className="border-dashed">
-          <CardContent className="flex flex-col items-center gap-3 py-12 text-center">
-            {/* IMP-FE21-15: унификация пустых состояний — h-12 w-12 rounded-xl */}
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
-              <Plug className="h-6 w-6" aria-hidden="true" />
+              ))}
             </div>
-            <div className="font-semibold">Ни один канал не подключён</div>
-            <p className="max-w-md text-sm text-muted-foreground">
-              Подключите Telegram, WhatsApp, MAX — или создайте демо-чат, чтобы общаться с ботом
-              прямо на сайте.
-            </p>
+          </div>
+        ) : channels.length === 0 ? (
+          /* IMP-34-B2: общее пустое состояние студии (EmptyState) вместо локальной карточки */
+          <EmptyState
+            icon={Plug}
+            title="Ни один канал не подключён"
+            hint="Подключите Telegram, WhatsApp, MAX, Битрикс24 — или создайте демо-чат, чтобы общаться с ботом прямо на сайте."
+          >
             <Button onClick={() => setAddOpen(true)}>
               <Plus className="h-4 w-4" /> Подключить канал
             </Button>
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {channels.map((ch) => {
-            const meta = CHANNEL_META[ch.type];
-            const Icon = meta.icon;
-            return (
-              <Card key={ch.id}>
-                <CardHeader className="pb-3">
-                  <div className="flex min-w-0 items-start justify-between gap-2">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-xl', meta.color)}>
-                        <Icon className="h-5 w-5" />
+          </EmptyState>
+        ) : (
+          /* IMP-34-D15: сетка — 1 колонка на мобильном, 2 от sm, 3 только на 2xl */
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 2xl:grid-cols-3">
+            {channels.map((ch) => {
+              const meta = CHANNEL_META[ch.type];
+              const Icon = meta.icon;
+              return (
+                <Card key={ch.id}>
+                  <CardHeader className="pb-3">
+                    <div className="flex min-w-0 items-start justify-between gap-2">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-xl', meta.color)}>
+                          <Icon className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <CardTitle className="truncate text-base">{ch.title}</CardTitle>
+                          <CardDescription>{meta.label}</CardDescription>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <CardTitle className="truncate text-base">{ch.title}</CardTitle>
-                        <CardDescription>{meta.label}</CardDescription>
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          checked={ch.active}
+                          onCheckedChange={(v) => toggleActive(ch, v)}
+                          aria-label={ch.active ? `Выключить канал «${ch.title}»` : `Включить канал «${ch.title}»`}
+                        />
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <Switch
-                        checked={ch.active}
-                        onCheckedChange={(v) => toggleActive(ch, v)}
-                        aria-label={ch.active ? `Выключить канал «${ch.title}»` : `Включить канал «${ch.title}»`}
-                      />
-                    </div>
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  {ch.type === 'max' ? (
-                    /* IMP-28-FEB: вложение карточки канала — стекло */
-                    <div className="glass rounded-xl p-2.5 text-[11px] leading-relaxed text-muted-foreground">
-                      <span className="font-medium text-foreground">Вебхук не нужен.</span> Сообщения из MAX
-                      принимаются автоматически (long polling). Нажмите «Проверить» — студия свяжется с MAX и
-                      покажет имя бота.
-                    </div>
-                  ) : (
-                    /* IMP-28-FEB: вебхук-поле — стеклянное вложение */
-                    <div className="glass flex items-center gap-2 rounded-xl p-2">
-                      <code className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
-                        {webhookUrl(ch)}
-                      </code>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-11 w-11 sm:h-7 sm:w-7 shrink-0"
-                        onClick={() => copy(webhookUrl(ch))}
-                        aria-label="Скопировать URL вебхука"
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  )}
-                  {ch.type === 'web' && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <Button variant="outline" onClick={() => setDemoChannel(ch)}>
-                        <Bot className="h-4 w-4" /> Демо-чат
-                      </Button>
-                      <Button variant="outline" onClick={() => setCodeChannel(ch)}>
-                        <Code className="h-4 w-4" /> Код для сайта
-                      </Button>
-                    </div>
-                  )}
-                  {ch.lastStatus && (
-                    <div role="status" aria-live="polite" className="min-w-0">
-                      <span
-                        className={cn(
-                          'inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium',
-                          // IMP-28-FEB: статус-чипы — tint-паттерн с dark-парами вместо фикс-палитр
-                          ch.lastStatus.startsWith('OK')
-                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400'
-                            : ch.lastStatus.startsWith('Ошибка')
-                              ? 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:bg-rose-500/15 dark:text-rose-400'
-                              : 'border-slate-500/30 bg-slate-500/10 text-slate-700 dark:bg-slate-500/15 dark:text-slate-400'
-                        )}
-                      >
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    {ch.type === 'bitrix24' ? (
+                      /* IMP-34-B24: Битрикс24 — вместо вебхука портал и статус бота (long polling).
+                         Бот регистрируется при создании и перерегистрируется кнопкой «Проверить». */
+                      <div className="space-y-1 rounded-xl border bg-card/85 p-2.5 text-xs leading-relaxed text-muted-foreground dark:bg-card/90">
+                        <div className="flex items-center gap-1.5">
+                          <Building2 className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden />
+                          <code
+                            className={cn(
+                              'min-w-0 truncate font-mono',
+                              ch.b24?.portal ? 'text-foreground' : 'text-muted-foreground'
+                            )}
+                            title={ch.b24?.portal || undefined}
+                          >
+                            {ch.b24?.portal || 'портал не указан'}
+                          </code>
+                        </div>
                         <span
                           className={cn(
-                            'h-1.5 w-1.5 shrink-0 rounded-full',
-                            ch.lastStatus.startsWith('OK')
-                              ? 'bg-emerald-500'
-                              : ch.lastStatus.startsWith('Ошибка')
-                                ? 'bg-rose-500'
-                                : 'bg-slate-400 dark:bg-slate-500'
+                            'inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium',
+                            ch.b24?.botRegistered
+                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400'
+                              : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400'
                           )}
+                        >
+                          <span
+                            className={cn(
+                              'h-1.5 w-1.5 shrink-0 rounded-full',
+                              ch.b24?.botRegistered ? 'bg-emerald-500' : 'bg-amber-500'
+                            )}
+                            aria-hidden
+                          />
+                          {ch.b24?.botRegistered
+                            ? `бот «${ch.b24.botName ?? 'BotStudio'}» · long polling`
+                            : 'бот не зарегистрирован — нажмите «Проверить»'}
+                        </span>
+                        <p>Диалоги сотрудников портала появляются в «Входящих»; заявки → CRM из карточки заявки.</p>
+                      </div>
+                    ) : ch.type === 'max' ? (
+                      /* IMP-28-FEB: вложение карточки канала — стекло */
+                      <div className="glass rounded-xl p-2.5 text-[11px] leading-relaxed text-muted-foreground">
+                        <span className="font-medium text-foreground">Вебхук не нужен.</span> Сообщения из MAX
+                        принимаются автоматически (long polling). Нажмите «Проверить» — студия свяжется с MAX и
+                        покажет имя бота.
+                      </div>
+                    ) : (
+                      /* IMP-28-FEB: вебхук-поле — стеклянное вложение */
+                      <div className="glass flex items-center gap-2 rounded-xl p-2">
+                        {/* IMP-34-D15: текст кода — не ниже 12px */}
+                        <code className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                          {webhookUrl(ch)}
+                        </code>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-11 w-11 sm:h-8 sm:w-8 shrink-0"
+                          onClick={() => copy(webhookUrl(ch))}
+                          aria-label="Скопировать URL вебхука"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    )}
+                    {ch.type === 'web' && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <Button variant="outline" onClick={() => setDemoChannel(ch)}>
+                          <Bot className="h-4 w-4" /> Демо-чат
+                        </Button>
+                        <Button variant="outline" onClick={() => setCodeChannel(ch)}>
+                          <Code className="h-4 w-4" /> Код для сайта
+                        </Button>
+                      </div>
+                    )}
+                    {ch.lastStatus && (
+                      <div role="status" aria-live="polite" className="min-w-0">
+                        <span
+                          className={cn(
+                            'inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium',
+                            // IMP-28-FEB: статус-чипы — tint-паттерн с dark-парами вместо фикс-палитр
+                            ch.lastStatus.startsWith('OK')
+                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400'
+                              : ch.lastStatus.startsWith('Ошибка')
+                                ? 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:bg-rose-500/15 dark:text-rose-400'
+                                : 'border-slate-500/30 bg-slate-500/10 text-slate-700 dark:bg-slate-500/15 dark:text-slate-400'
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              'h-1.5 w-1.5 shrink-0 rounded-full',
+                              ch.lastStatus.startsWith('OK')
+                                ? 'bg-emerald-500'
+                                : ch.lastStatus.startsWith('Ошибка')
+                                  ? 'bg-rose-500'
+                                  : 'bg-slate-400 dark:bg-slate-500'
+                            )}
+                            aria-hidden
+                          />
+                          <span className="sr-only">Статус: </span>
+                          <span className="truncate" title={ch.lastStatus}>
+                            {ch.lastStatus}
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex gap-2">
+                      {/* IMP-FE21-09: на время запроса кнопка заблокирована */}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="flex-1"
+                        onClick={() => testChannel(ch)}
+                        disabled={testBusyId === ch.id}
+                      >
+                        {testBusyId === ch.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        {testBusyId === ch.id ? 'Проверяем…' : 'Проверить'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        onClick={() => setDeleteTarget(ch)}
+                        aria-label={`Удалить канал «${ch.title}»`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                    <details className="group">
+                      <summary className="flex cursor-pointer list-none items-center gap-1 text-xs font-medium text-primary [&::-webkit-details-marker]:hidden">
+                        Как подключить
+                        <ChevronDown
+                          className="h-3.5 w-3.5 transition-transform group-open:rotate-180"
                           aria-hidden
                         />
-                        <span className="sr-only">Статус: </span>
-                        <span className="truncate" title={ch.lastStatus}>
-                          {ch.lastStatus}
-                        </span>
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex gap-2">
-                    {/* IMP-FE21-09: на время запроса кнопка заблокирована */}
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="flex-1"
-                      onClick={() => testChannel(ch)}
-                      disabled={testBusyId === ch.id}
-                    >
-                      {testBusyId === ch.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      {testBusyId === ch.id ? 'Проверяем…' : 'Проверить'}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                      onClick={() => setDeleteTarget(ch)}
-                      aria-label={`Удалить канал «${ch.title}»`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                  <details className="group">
-                    <summary className="flex cursor-pointer list-none items-center gap-1 text-xs font-medium text-primary [&::-webkit-details-marker]:hidden">
-                      Как подключить
-                      <ChevronDown
-                        className="h-3.5 w-3.5 transition-transform group-open:rotate-180"
-                        aria-hidden
-                      />
-                    </summary>
-                    <p className="mt-2 whitespace-pre-line rounded-lg border bg-muted/40 p-2.5 text-[11px] leading-relaxed text-muted-foreground">
-                      {meta.hint}
-                    </p>
-                  </details>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-      )}
+                      </summary>
+                      <p className="mt-2 whitespace-pre-line rounded-lg border bg-muted/40 p-2.5 text-[11px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]"> {/* IMP-34-B24: URL из подсказки Битрикс24 не рвёт карточку */}
+                        {meta.hint}
+                      </p>
+                    </details>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        )}
 
-      {/* Интеграция MyTKO (mytko.ru — «Чистая логистика») */}
-      <MytkoCard botId={bot.id} />
+        {/* Интеграция MyTKO (mytko.ru — «Чистая логистика») */}
+        <MytkoCard botId={bot.id} />
 
-      {/* Диалог добавления канала */}
-      <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Подключить канал</DialogTitle>
-            <DialogDescription>
-              Выберите мессенджер и вставьте данные доступа.
-            </DialogDescription>
-          </DialogHeader>
-          {/* IMP-FE21-10: Enter отправляет форму, preventDefault обязателен */}
-          <form
-            className="space-y-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              createChannel();
-            }}
-          >
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {(Object.keys(CHANNEL_META) as ChannelItem['type'][]).map((t) => {
-                  const meta = CHANNEL_META[t];
-                  const Icon = meta.icon;
-                  return (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => setType(t)}
-                      aria-pressed={type === t}
-                      className={cn(
-                        'flex flex-col items-center gap-1.5 rounded-xl border p-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/40',
-                        type === t
-                          ? 'border-primary bg-primary/5 shadow-sm ring-1 ring-primary/30'
-                          : 'hover:border-primary/40 hover:bg-muted/50'
-                      )}
-                    >
-                      <div className={cn('flex h-8 w-8 items-center justify-center rounded-lg', meta.color)}>
-                        <Icon className="h-4 w-4" />
-                      </div>
-                      {meta.label}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="ch-title" className="text-xs font-medium">Название канала</Label>
-                <Input
-                  id="ch-title"
-                  autoFocus
-                  placeholder={`${CHANNEL_META[type].label} — основной`}
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                />
-              </div>
-              {type !== 'web' && (
-                <div className="space-y-2">
-                  <Label htmlFor="ch-token" className="text-xs font-medium">{CHANNEL_META[type].tokenLabel}</Label>
-                  <Input
-                    id="ch-token"
-                    type="password"
-                    placeholder="вставьте токен"
-                    value={token}
-                    onChange={(e) => setToken(e.target.value)}
-                  />
-                </div>
-              )}
-              {type === 'whatsapp' && (
-                <div className="space-y-2">
-                  <Label htmlFor="ch-phone" className="text-xs font-medium">Phone Number ID</Label>
-                  <Input
-                    id="ch-phone"
-                    placeholder="например 123456789012345"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                  />
-                </div>
-              )}
-              <p className="whitespace-pre-line rounded-lg border bg-muted/40 p-2.5 text-[11px] leading-relaxed text-muted-foreground">
-                {CHANNEL_META[type].hint}
-              </p>
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>
-                Отмена
-              </Button>
-              <Button type="submit" disabled={busy || (type !== 'web' && !token.trim())}>
-                {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />} Подключить
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Демо-чат */}
-      <Dialog open={!!demoChannel} onOpenChange={(o) => !o && setDemoChannel(null)}>
-        <DialogContent className="gap-0 p-0 sm:max-w-md">
-          <VisuallyHidden>
-            <DialogTitle>Демо-чат</DialogTitle>
-            <DialogDescription>
-              Проверьте, как бот общается с посетителями сайта
-            </DialogDescription>
-          </VisuallyHidden>
-          {demoChannel && <DemoChat secret={demoChannel.secret} />}
-        </DialogContent>
-      </Dialog>
-
-      {/* Код для сайта (IMP-FE22-17): readOnly-сниппет + копирование */}
-      <Dialog open={!!codeChannel} onOpenChange={(o) => !o && setCodeChannel(null)}>
-        {/* IMP-29-B2: max-h+scroll — длинная инструкция достижима на низких экранах (29-A1 P2) */}
-        <DialogContent className="max-h-[92dvh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Код для сайта</DialogTitle>
-            <DialogDescription>
-              Вставьте этот код на страницы сайта — в углу появится кнопка чата.
-            </DialogDescription>
-          </DialogHeader>
-          <Textarea
-            readOnly
-            rows={5}
-            value={codeChannel ? embedSnippet(codeChannel) : ''}
-            onFocus={(e) => e.currentTarget.select()}
-            aria-label="Код для вставки на сайт"
-            className="font-mono text-xs sm:text-[11px] leading-relaxed text-muted-foreground" /* IMP-29-B2: sm-фолбэк — iOS не зумит readonly-поле */
-          />
-          {/* IMP-23-TAB-05: пошаговая инструкция подключения виджета */}
-          {/* IMP-28-FEB: код-инструкция — стеклянное вложение */}
-          <ol className="glass list-decimal space-y-1.5 rounded-xl p-3 pl-8 text-xs leading-relaxed text-muted-foreground">
-            <li>
-              Бот должен быть <span className="font-medium text-foreground">опубликован</span> —
-              иначе посетитель увидит «Не опубликован».
-            </li>
-            <li>
-              Вставьте сниппет перед <code className="rounded bg-muted px-1">&lt;/body&gt;</code> на
-              всех страницах сайта.
-            </li>
-            <li>
-              Каждый посетитель получает свой диалог — переписка видна во вкладке «Инбокс».
-            </li>
-            <li>
-              Кнопка «Демо-чат» в этой карточке открывает тот же чат для проверки.
-            </li>
-          </ol>
-          <p className="text-[11px] leading-snug text-muted-foreground">
-            На десктопе чат открывается в окне 400×560 в углу сайта, на мобильных — почти на весь
-            экран.
-          </p>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCodeChannel(null)}>
-              Закрыть
-            </Button>
-            <Button onClick={() => codeChannel && copy(embedSnippet(codeChannel))}>
-              <Copy className="h-4 w-4" /> Копировать
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Подтверждение удаления канала — безвозвратно */}
-      <AlertDialog open={!!deleteTarget} onOpenChange={(o) => !o && setDeleteTarget(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Удалить канал?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Канал «{deleteTarget?.title}» ({deleteTarget ? CHANNEL_META[deleteTarget.type].label : ''})
-              и все его настройки будут удалены безвозвратно. Это действие нельзя отменить.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Отмена</AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-destructive text-white shadow-xs hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive/60"
-              onClick={() => {
-                const target = deleteTarget;
-                setDeleteTarget(null);
-                if (target) deleteChannel(target);
+        {/* Диалог добавления канала */}
+        <Dialog open={addOpen} onOpenChange={setAddOpen}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Подключить канал</DialogTitle>
+              <DialogDescription>
+                Выберите мессенджер и вставьте данные доступа.
+              </DialogDescription>
+            </DialogHeader>
+            {/* IMP-FE21-10: Enter отправляет форму, preventDefault обязателен */}
+            <form
+              className="space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                createChannel();
               }}
             >
-              Удалить безвозвратно
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+              <div className="space-y-4">
+                {/* IMP-34-D15: 5 типов — 2 колонки на мобильном, 3 от sm (пятый переносится) */}
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {(Object.keys(CHANNEL_META) as ChannelItem['type'][]).map((t) => {
+                    const meta = CHANNEL_META[t];
+                    const Icon = meta.icon;
+                    return (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setType(t)}
+                        aria-pressed={type === t}
+                        className={cn(
+                          'flex flex-col items-center gap-1.5 rounded-xl border p-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/40',
+                          type === t
+                            ? 'border-primary bg-primary/5 shadow-sm ring-1 ring-primary/30'
+                            : 'hover:border-primary/40 hover:bg-muted/50'
+                        )}
+                      >
+                        <div className={cn('flex h-8 w-8 items-center justify-center rounded-lg', meta.color)}>
+                          <Icon className="h-4 w-4" />
+                        </div>
+                        {meta.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="ch-title" className="text-xs font-medium">Название канала</Label>
+                  <Input
+                    id="ch-title"
+                    autoFocus
+                    placeholder={`${CHANNEL_META[type].label} — основной`}
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                  />
+                </div>
+                {type !== 'web' && (
+                  <div className="space-y-2">
+                    <Label htmlFor="ch-token" className="text-xs font-medium">{CHANNEL_META[type].tokenLabel}</Label>
+                    <Input
+                      id="ch-token"
+                      // IMP-34-B24: для Битрикс24 поле — URL вебхука (видимый, с url-клавиатурой на мобильном)
+                      type={type === 'bitrix24' ? 'url' : 'password'}
+                      placeholder={type === 'bitrix24' ? 'https://portal.bitrix24.ru/rest/1/xxxx/' : 'вставьте токен'}
+                      value={token}
+                      onChange={(e) => setToken(e.target.value)}
+                    />
+                  </div>
+                )}
+                {type === 'whatsapp' && (
+                  <div className="space-y-2">
+                    <Label htmlFor="ch-phone" className="text-xs font-medium">Phone Number ID</Label>
+                    <Input
+                      id="ch-phone"
+                      placeholder="например 123456789012345"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                    />
+                  </div>
+                )}
+                <p className="whitespace-pre-line rounded-lg border bg-muted/40 p-2.5 text-[11px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]"> {/* IMP-34-B24: длинный URL вебхука переносится, диалог не расползается */}
+                  {CHANNEL_META[type].hint}
+                </p>
+              </div>
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>
+                  Отмена
+                </Button>
+                <Button type="submit" disabled={busy || !tokenReady}>
+                  {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />} Подключить
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+
+        {/* Демо-чат */}
+        <Dialog open={!!demoChannel} onOpenChange={(o) => !o && setDemoChannel(null)}>
+          <DialogContent className="gap-0 p-0 sm:max-w-md">
+            <VisuallyHidden>
+              <DialogTitle>Демо-чат</DialogTitle>
+              <DialogDescription>
+                Проверьте, как бот общается с посетителями сайта
+              </DialogDescription>
+            </VisuallyHidden>
+            {demoChannel && <DemoChat secret={demoChannel.secret} />}
+          </DialogContent>
+        </Dialog>
+
+        {/* Код для сайта (IMP-FE22-17): readOnly-сниппет + копирование */}
+        <Dialog open={!!codeChannel} onOpenChange={(o) => !o && setCodeChannel(null)}>
+          {/* IMP-29-B2: max-h+scroll — длинная инструкция достижима на низких экранах (29-A1 P2) */}
+          <DialogContent className="max-h-[92dvh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Код для сайта</DialogTitle>
+              <DialogDescription>
+                Вставьте этот код на страницы сайта — в углу появится кнопка чата.
+              </DialogDescription>
+            </DialogHeader>
+            <Textarea
+              readOnly
+              rows={5}
+              value={codeChannel ? embedSnippet(codeChannel) : ''}
+              onFocus={(e) => e.currentTarget.select()}
+              aria-label="Код для вставки на сайт"
+              className="font-mono text-xs sm:text-[11px] leading-relaxed text-muted-foreground" /* IMP-29-B2: sm-фолбэк — iOS не зумит readonly-поле */
+            />
+            {/* IMP-23-TAB-05: пошаговая инструкция подключения виджета */}
+            {/* IMP-28-FEB: код-инструкция — стеклянное вложение */}
+            <ol className="glass list-decimal space-y-1.5 rounded-xl p-3 pl-8 text-xs leading-relaxed text-muted-foreground">
+              <li>
+                Бот должен быть <span className="font-medium text-foreground">опубликован</span> —
+                иначе посетитель увидит «Не опубликован».
+              </li>
+              <li>
+                Вставьте сниппет перед <code className="rounded bg-muted px-1">&lt;/body&gt;</code> на
+                всех страницах сайта.
+              </li>
+              <li>
+                Каждый посетитель получает свой диалог — переписка видна во вкладке «Инбокс».
+              </li>
+              <li>
+                Кнопка «Демо-чат» в этой карточке открывает тот же чат для проверки.
+              </li>
+            </ol>
+            <p className="text-[11px] leading-snug text-muted-foreground">
+              На десктопе чат открывается в окне 400×560 в углу сайта, на мобильных — почти на весь
+              экран.
+            </p>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setCodeChannel(null)}>
+                Закрыть
+              </Button>
+              <Button onClick={() => codeChannel && copy(embedSnippet(codeChannel))}>
+                <Copy className="h-4 w-4" /> Копировать
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Подтверждение удаления канала — безвозвратно */}
+        <AlertDialog open={!!deleteTarget} onOpenChange={(o) => !o && setDeleteTarget(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Удалить канал?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Канал «{deleteTarget?.title}» ({deleteTarget ? CHANNEL_META[deleteTarget.type].label : ''})
+                и все его настройки будут удалены безвозвратно. Это действие нельзя отменить.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Отмена</AlertDialogCancel>
+              <AlertDialogAction
+                className="bg-destructive text-white shadow-xs hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive/60"
+                disabled={deleting}
+                onClick={(e) => {
+                  // IMP-FE-34-16: Radix закрывает диалог на клик — держим открытым до ответа сервера,
+                  // диалог закрывает сам deleteChannel (успех или 404)
+                  e.preventDefault();
+                  const target = deleteTarget;
+                  if (target) deleteChannel(target);
+                }}
+              >
+                {deleting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                Удалить безвозвратно
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
     </div>
   );
 }
+
+export default memo(ChannelsView);
 
 // ─── Демо-виджет чата ────────────────────────────────────────────────────────
 
@@ -905,12 +1003,14 @@ function DemoChat({ secret }: { secret: string }) {
           <div className="flex justify-start">
             <div
               aria-hidden="true"
-              className="rounded-2xl rounded-bl-md border bg-card px-3.5 py-3"
+              // IMP-34-D18: индикатор — та же поверхность, что у пузырей бота (border + card), без стекла
+              className="rounded-2xl rounded-bl-md border bg-card/85 px-3.5 py-3 dark:bg-card/90"
             >
               <span className="flex items-center gap-1">
-                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60" />
-                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60 [animation-delay:150ms]" />
-                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60 [animation-delay:300ms]" />
+                {/* IMP-34-D18: typing-dot (globals.css) вместо animate-bounce — мягкая волна без прыжков */}
+                <span className="typing-dot h-1.5 w-1.5 rounded-full bg-muted-foreground/60" />
+                <span className="typing-dot h-1.5 w-1.5 rounded-full bg-muted-foreground/60 [animation-delay:150ms]" />
+                <span className="typing-dot h-1.5 w-1.5 rounded-full bg-muted-foreground/60 [animation-delay:300ms]" />
               </span>
             </div>
             <span className="sr-only">Бот печатает</span>
@@ -1031,7 +1131,6 @@ const MYTKO_DIRECTION_ITEMS: Array<{
 ];
 
 function MytkoCard({ botId }: { botId: string }) {
-  const { toast } = useToast();
   const [cfg, setCfg] = useState({
     enabled: false,
     apiUrl: '',

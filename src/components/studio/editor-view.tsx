@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { DragEvent, MouseEvent } from 'react';
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden';
 import {
@@ -46,7 +46,7 @@ import { Label } from '@/components/ui/label';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
-import { useToast } from '@/hooks/use-toast';
+import { toast } from '@/hooks/use-toast';
 import { ToastAction } from '@/components/ui/toast';
 import { cn } from '@/lib/utils';
 
@@ -87,14 +87,26 @@ function defaultDataFor(type: FlowNodeType): FlowNodeData {
   }
 }
 
+// IMP-34-FE29: MediaQueryList кэшируется на уровне модуля — один объект (и один native-
+// листенер) на запрос, а не новый mql на каждый subscribe/unsubscribe пары компонентов.
+const mqlCache = new Map<string, MediaQueryList>();
+function getMql(query: string): MediaQueryList {
+  let mql = mqlCache.get(query);
+  if (!mql) {
+    mql = window.matchMedia(query);
+    mqlCache.set(query, mql);
+  }
+  return mql;
+}
+
 function useMediaQuery(query: string) {
   return useSyncExternalStore(
     (onStoreChange) => {
-      const m = window.matchMedia(query);
+      const m = getMql(query);
       m.addEventListener('change', onStoreChange);
       return () => m.removeEventListener('change', onStoreChange);
     },
-    () => window.matchMedia(query).matches,
+    () => getMql(query).matches,
     () => false
   );
 }
@@ -203,7 +215,6 @@ function EditorInner({
   onRenamed: (name: string, status: string) => void;
   onOpenInbox?: () => void;
 }) {
-  const { toast } = useToast();
   const { screenToFlowPosition, fitView } = useReactFlow();
 
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowCardNode>([]);
@@ -223,7 +234,15 @@ function EditorInner({
   // Счётчик попыток загрузки: перезагрузка по «Повторить» инвалидирует предыдущий запрос
   const loadSeqRef = useRef(0);
   const isDesktop = useMediaQuery('(min-width: 1024px)');
-  const isWide = useMediaQuery('(min-width: 1440px)');
+  // IMP-34-D11: боковой инспектор и «широкая» раскладка — от lg (1024), не от 1440
+  const isWide = useMediaQuery('(min-width: 1024px)');
+  // IMP-34-FE01: версия «грязного» состояния — инкремент на каждую правку контента.
+  // saveNow снимает версию до PUT и по завершении понимает, были ли правки во время
+  // запроса: если да — сценарий снова «unsaved» (автосейв перезапустится), иначе «saved».
+  const dirtyVersionRef = useRef(0);
+  // IMP-34-BE03: updatedAt бота, на котором основаны правки (оптимистичная блокировка).
+  // Уходит в PUT как baseUpdatedAt; сервер отвечает 409, если вкладка устарела.
+  const baseUpdatedAtRef = useRef<string | null>(null);
 
   // Загрузка сценария. setState — только в асинхронных колбэках; синхронные сбросы
   // (кнопка «Повторить») делает retryLoad — так не нарушается react-hooks/set-state-in-effect
@@ -232,9 +251,11 @@ function EditorInner({
     // На время загрузки запрещаем автосейв: при повторе после ошибки loadedRef
     // уже мог быть true от предыдущего успеха — сбрасываем, чтобы не затирать сценарий
     loadedRef.current = false;
-    api<{ bot: BotDetail }>(`/api/bots/${bot.id}`)
+    api<{ bot: BotDetail & { updatedAt?: string } }>(`/api/bots/${bot.id}`)
       .then(({ bot: b }) => {
         if (seq !== loadSeqRef.current) return;
+        // IMP-34-BE03: базовая версия сценария — та, что реально загружена с сервера
+        baseUpdatedAtRef.current = b.updatedAt ?? null;
         let flow: Flow = { nodes: [], edges: [] };
         try {
           flow = JSON.parse(b.flow) as Flow;
@@ -290,6 +311,12 @@ function EditorInner({
     loadFlow();
   }, [loadFlow]);
 
+  // Помечаем сценарий «грязным»: версия + статус (IMP-34-FE01)
+  const markDirty = useCallback(() => {
+    dirtyVersionRef.current++;
+    setSaveState('unsaved');
+  }, []);
+
   // IMP-FE21-03: восстановить nodes/edges из снапшота; выбор — на возвращённый блок
   const undoDelete = useCallback(() => {
     const snap = deleteSnapshotRef.current;
@@ -297,9 +324,9 @@ function EditorInner({
     deleteSnapshotRef.current = null;
     setNodes(snap.nodes);
     setEdges(snap.edges);
-    setSaveState('unsaved');
+    markDirty();
     setSelectedId(snap.selectId);
-  }, [setEdges, setNodes]);
+  }, [markDirty, setEdges, setNodes]);
 
   const buildFlow = useCallback((): Flow => {
     return {
@@ -319,19 +346,39 @@ function EditorInner({
   const saveNow = useCallback(async (): Promise<boolean> => {
     // IMP-FE21-01: сценарий не загружен (или загрузка упала) — сохранять пустой канвас нельзя
     if (loadError || !loadedRef.current) return false;
+    const version = dirtyVersionRef.current;
     setSaveState('saving');
     try {
-      await api(`/api/bots/${bot.id}`, {
+      const res = await api<{ bot?: { updatedAt?: string } }>(`/api/bots/${bot.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ flow: buildFlow() }),
+        // IMP-34-BE03: baseUpdatedAt — версия, на которой основаны правки (409 при конфликте)
+        body: JSON.stringify({
+          flow: buildFlow(),
+          ...(baseUpdatedAtRef.current ? { baseUpdatedAt: baseUpdatedAtRef.current } : {}),
+        }),
       });
-      setSaveState('saved');
+      if (res.bot?.updatedAt) baseUpdatedAtRef.current = res.bot.updatedAt;
+      // IMP-34-FE01: правка во время запроса → версия ушла вперёд → остаёмся «unsaved»
+      setSaveState(dirtyVersionRef.current === version ? 'saved' : 'unsaved');
       return true;
-    } catch {
-      setSaveState('unsaved');
+    } catch (err) {
+      if ((err as { status?: number }).status === 409) {
+        // IMP-34-BE03: сценарий изменён в другой вкладке — перезагружаем свежую версию.
+        // Правки до конфликта считаются устаревшими (иначе автосейв сразу перезапишет
+        // свежий сценарий), статус — «saved»: на канвасе теперь серверная версия.
+        dirtyVersionRef.current++;
+        setSaveState('saved');
+        toast({
+          title: 'Сценарий изменён в другой вкладке — загружаю свежую версию',
+          variant: 'destructive',
+        });
+        loadFlow();
+      } else {
+        setSaveState('unsaved');
+      }
       return false;
     }
-  }, [buildFlow, bot.id, loadError]);
+  }, [buildFlow, bot.id, loadError, loadFlow, toast]);
 
   // Автосохранение сценария (debounce 900 мс, только когда есть несохранённые изменения)
   useEffect(() => {
@@ -397,14 +444,14 @@ function EditorInner({
       if (loadError || !loadedRef.current) return;
       const id = `n_${Math.random().toString(36).slice(2, 10)}`;
       const flowNode: FlowNode = { id, type, position, data: defaultDataFor(type) };
-      setSaveState('unsaved');
+      markDirty();
       setNodes((nds) => [
         ...nds.map((n) => ({ ...n, selected: false })),
         { id, type: 'flowCard' as const, position, data: { node: flowNode }, selected: true },
       ]);
       setSelectedId(id);
     },
-    [loadError, setNodes]
+    [loadError, markDirty, setNodes]
   );
 
   const addNodeCenter = useCallback(
@@ -431,7 +478,7 @@ function EditorInner({
 
   const onConnect = useCallback(
     (c: Connection) => {
-      setSaveState('unsaved');
+      markDirty();
       setEdges((eds) => {
         const filtered = eds.filter(
           (e) =>
@@ -454,7 +501,7 @@ function EditorInner({
         ];
       });
     },
-    [setEdges]
+    [markDirty, setEdges]
   );
 
   const isValidConnection = useCallback(
@@ -472,7 +519,7 @@ function EditorInner({
 
   const updateNode = useCallback(
     (nodeId: string, patch: Partial<FlowNodeData>) => {
-      setSaveState('unsaved');
+      markDirty();
       setNodes((nds) =>
         nds.map((n) =>
           n.id === nodeId
@@ -481,7 +528,7 @@ function EditorInner({
         )
       );
     },
-    [setNodes]
+    [markDirty, setNodes]
   );
 
   // IMP-FE21-03: показ тоста с кнопкой «Отменить» над последним снапшотом удаления.
@@ -515,12 +562,12 @@ function EditorInner({
         nodes,
         edges,
       });
-      setSaveState('unsaved');
+      markDirty();
       setNodes((nds) => nds.filter((n) => n.id !== nodeId));
       setEdges((eds) => eds.filter((e) => e.source !== nodeId && e.target !== nodeId));
       setSelectedId(null);
     },
-    [announceDelete, edges, nodes, setEdges, setNodes]
+    [announceDelete, edges, markDirty, nodes, setEdges, setNodes]
   );
 
   // Обёртки над изменениями React Flow — отмечают сценарий «грязным».
@@ -535,7 +582,13 @@ function EditorInner({
         const geometryOnly = changes.every(
           (c) => c.type === 'position' || c.type === 'dimensions' || c.type === 'select'
         );
-        setSaveState((prev) => (geometryOnly && prev === 'unsaved' ? prev : 'unsaved'));
+        if (geometryOnly) {
+          // IMP-34-FE01: геометрия/выделение не меняют сохраняемый контент — версию не
+          // инкрементируем, только статус (без лишнего ре-рендера, если уже «unsaved»)
+          setSaveState((prev) => (prev === 'unsaved' ? prev : 'unsaved'));
+        } else {
+          markDirty();
+        }
       }
       // IMP-FE21-03: удаление клавишей Delete приходит как remove-изменения —
       // снапшот снимаем ДО применения, снапшот заменяет предыдущий
@@ -554,24 +607,35 @@ function EditorInner({
       }
       onNodesChange(changes);
     },
-    [announceDelete, edges, loadError, nodes, onNodesChange]
+    [announceDelete, edges, loadError, markDirty, nodes, onNodesChange]
   );
   const handleEdgesChange = useCallback(
     (changes: Parameters<typeof onEdgesChange>[0]) => {
       if (loadedRef.current && !loadError && changes.length > 0) {
         const selectionOnly = changes.every((c) => c.type === 'select');
-        setSaveState((prev) => (selectionOnly && prev === 'unsaved' ? prev : 'unsaved'));
+        if (selectionOnly) {
+          // IMP-34-FE01: выделение не меняет контент — версию не инкрементируем
+          setSaveState((prev) => (prev === 'unsaved' ? prev : 'unsaved'));
+        } else {
+          markDirty();
+        }
       }
       onEdgesChange(changes);
     },
-    [loadError, onEdgesChange]
+    [loadError, markDirty, onEdgesChange]
   );
 
   const saveName = async () => {
     const n = name.trim();
     if (!n || n === bot.name) return;
     try {
-      await api(`/api/bots/${bot.id}`, { method: 'PUT', body: JSON.stringify({ name: n }) });
+      // IMP-34-BE03: любой PUT бота сдвигает updatedAt — обновляем базу, иначе следующий
+      // автосейв сценария получит ложный 409
+      const res = await api<{ bot?: { updatedAt?: string } }>(`/api/bots/${bot.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ name: n }),
+      });
+      if (res.bot?.updatedAt) baseUpdatedAtRef.current = res.bot.updatedAt;
       onRenamed(n, status);
       toast({ title: 'Название сохранено' });
     } catch {
@@ -596,7 +660,12 @@ function EditorInner({
     }
     setStatus(next);
     try {
-      await api(`/api/bots/${bot.id}`, { method: 'PUT', body: JSON.stringify({ status: next }) });
+      // IMP-34-BE03: как в saveName — обновляем базовый updatedAt после PUT статуса
+      const res = await api<{ bot?: { updatedAt?: string } }>(`/api/bots/${bot.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ status: next }),
+      });
+      if (res.bot?.updatedAt) baseUpdatedAtRef.current = res.bot.updatedAt;
       onRenamed(name, next);
       toast({
         title: published ? '🚀 Бот опубликован' : 'Бот снят с публикации',
@@ -639,7 +708,8 @@ function EditorInner({
       <div className="flex flex-wrap items-center gap-2 glass-strong border-b px-3 py-2">
         {/* Группа: навигация и имя бота */}
         <div className="flex min-w-0 items-center gap-1">
-          <Button variant="ghost" size="icon" className="h-11 w-11 sm:h-8 sm:w-8 shrink-0" onClick={onBack} aria-label="Назад к дашборду">
+          {/* IMP-34-D17: размер icon-кнопки задаёт примитив (44px <sm, 36px ≥sm) */}
+          <Button variant="ghost" size="icon" className="shrink-0" onClick={onBack} aria-label="Назад к дашборду">
             <ChevronLeft className="h-4 w-4" />
           </Button>
           <Input
@@ -658,8 +728,9 @@ function EditorInner({
         {/* Группа: статус сохранения */}
         <div className="hidden items-center border-l pl-2 sm:flex">
           {saveIndicator}
+          {/* IMP-34-D14: типографический пол 12px для подсказок */}
           <span
-            className="ml-2 hidden text-[11px] text-muted-foreground sm:inline"
+            className="ml-2 hidden text-xs text-muted-foreground sm:inline"
             title="Сохранить сценарий: Ctrl+S (⌘S)"
           >
             Ctrl+S — сохранить
@@ -699,7 +770,8 @@ function EditorInner({
         {/* Палитра (десктоп) — при ошибке загрузки скрываем полностью */}
         {isDesktop && !loadError && (
           /* IMP-28-FEB: колонка палитры — полупрозрачное стекло вместо bg-muted/30 */
-          <div className="w-56 shrink-0 glass xl:w-60">
+          /* IMP-34-D13: колонка шире (240/256px) — описания блоков в две строки */
+          <div className="w-60 shrink-0 glass xl:w-64">
             {loading ? <PaletteSkeleton /> : <NodePalette onAdd={addNodeCenter} className="h-full" />}
           </div>
         )}
@@ -760,7 +832,9 @@ function EditorInner({
         {/* Инспектор (широкие экраны) */}
         {/* P2-1 w28: обёртка получила фон glass — корень инспектора прозрачен, канвас просвечивал */}
         {isWide && selectedNode && (
-          <div className="glass w-80 shrink-0 border-l">
+          // IMP-34-D11: инспектор от lg, ширина растёт на xl (как у тест-чата);
+          // flex-колонка — инспектор (flex-1) заполняет высоту колонки
+          <div className="glass flex w-80 shrink-0 flex-col border-l xl:w-96">
             <NodeInspector
               node={selectedNode}
               onChange={(patch) => updateNode(selectedNode.id, patch)}
@@ -780,7 +854,11 @@ function EditorInner({
 
       {/* Инспектор (мобильные/узкие) */}
       <Sheet open={!isWide && !!selectedNode} onOpenChange={(o) => !o && setSelectedId(null)}>
-        <SheetContent side="bottom" className="h-[75dvh] p-0">
+        {/* IMP-34-D11: safe-area снизу; штатный «X» шита скрыт — у инспектора своя кнопка закрытия */}
+        <SheetContent
+          side="bottom"
+          className="h-[75dvh] p-0 pb-[env(safe-area-inset-bottom)] [&>[data-slot=sheet-close]]:hidden"
+        >
           <VisuallyHidden>
             <SheetTitle>Свойства блока</SheetTitle>
             <SheetDescription>Редактирование параметров выбранного блока сценария</SheetDescription>
@@ -819,12 +897,14 @@ function EditorInner({
   );
 }
 
-export default function EditorView(
-  props: Parameters<typeof EditorInner>[0]
-) {
+// IMP-34-MEMO: memo на экспорте — ререндер родителя (app-root) с теми же props
+// не пересчитывает EditorInner и React Flow
+const EditorView = memo(function EditorView(props: Parameters<typeof EditorInner>[0]) {
   return (
     <ReactFlowProvider>
       <EditorInner {...props} />
     </ReactFlowProvider>
   );
-}
+});
+
+export default EditorView;

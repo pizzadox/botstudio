@@ -30,7 +30,6 @@ import {
   User,
   WifiOff,
 } from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
 import { api } from '@/lib/client-api';
 import type {
   AreaMatchCandidate,
@@ -66,10 +65,14 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { useToast } from '@/hooks/use-toast';
+// IMP-34-D01: общее пустое состояние студии (вместо локальной копии)
+import { EmptyState } from '@/components/studio/empty-state';
+import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
 const TAKE = 50;
+// IMP-34-D04 (FE-34-04): кап отрисовки — выше 200 карточек не рендерим (честная подпись под списком)
+const RENDER_CAP = 200;
 
 type StatusFilter = 'all' | 'new' | 'in_review' | 'resolved';
 const STATUS_FILTERS: StatusFilter[] = ['all', 'new', 'in_review', 'resolved'];
@@ -87,22 +90,6 @@ function ComplaintCardSkeleton() {
       </div>
       <Skeleton className="mt-2.5 h-3.5 w-full" />
       <Skeleton className="mt-1.5 h-3.5 w-2/3" />
-    </div>
-  );
-}
-
-/** Пустое состояние: иконка в квадрате + заголовок + пояснение (как в inbox-view) */
-function EmptyState({ icon: Icon, title, hint }: { icon: LucideIcon; title: string; hint: string }) {
-  return (
-    // IMP-28-FEC: EmptyState — glass-CTA (симметрично inbox-view)
-    <div className="glass m-3 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-2xl p-8 text-center sm:m-4">
-      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20 dark:ring-primary/30">
-        <Icon className="h-6 w-6" aria-hidden />
-      </div>
-      <div className="max-w-[300px]">
-        <p className="text-sm font-medium text-foreground">{title}</p>
-        <p className="mt-1 text-sm text-muted-foreground">{hint}</p>
-      </div>
     </div>
   );
 }
@@ -168,9 +155,37 @@ interface ComplaintCardProps {
 }
 
 /**
+ * IMP-34-D04 (FE-34-04): сравнение по полям жалобы — merge-поллинг присылает НОВЫЕ объекты
+ * для всех строк каждые 8 с, дефолтный memo сравнивал ссылки и перерисовывал все карточки.
+ * Все поля ComplaintDto — примитивы, сравнение прямое.
+ */
+function complaintEqual(a: ComplaintDto, b: ComplaintDto): boolean {
+  return (
+    a.id === b.id &&
+    a.number === b.number &&
+    a.type === b.type &&
+    a.status === b.status &&
+    a.description === b.description &&
+    a.happenedAt === b.happenedAt &&
+    a.contact === b.contact &&
+    a.source === b.source &&
+    a.address === b.address &&
+    a.lat === b.lat &&
+    a.lng === b.lng &&
+    a.areaLkCode === b.areaLkCode &&
+    a.areaAddress === b.areaAddress &&
+    a.createdAt === b.createdAt &&
+    a.conversationId === b.conversationId &&
+    a.orderId === b.orderId
+  );
+}
+
+/**
  * Карточка обращения (memo): при поллинге перерисовываются только изменившиеся.
  * Статус меняется чипами (оптимистично), при conversationId — кнопка «Открыть диалог».
  * IMP-24-FE2: inline-редактор адреса и блок «Совместить с КП» (area-match).
+ * IMP-34-D04 (FE-34-04): кастомный компаратор — поля жалобы + остальные пропсы
+ * (busy-флаги, номер заявки, идентичность колбэков).
  */
 const ComplaintCard = memo(function ComplaintCard({
   complaint,
@@ -184,7 +199,6 @@ const ComplaintCard = memo(function ComplaintCard({
   onGeocode,
   onEscalate,
 }: ComplaintCardProps) {
-  const { toast } = useToast();
   // IMP-24-FE2-03: inline-редактор адреса (без модального окна)
   const [editAddr, setEditAddr] = useState(false);
   const [addrDraft, setAddrDraft] = useState('');
@@ -318,22 +332,23 @@ const ComplaintCard = memo(function ComplaintCard({
     <article className="border bg-card/85 dark:bg-card/90 glass-hover rounded-2xl p-3 sm:p-4">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
         <span className="text-sm font-bold tabular-nums">№{complaint.number}</span>
+        {/* IMP-34-D03: бейджи карточки — 11px (craft-floor); tint-классы приходят из studio-types */}
         <Badge
           variant="outline"
-          className="h-5 px-1.5 text-[10px]"
+          className="h-5 px-1.5 text-[11px]"
           title="Тип обращения"
         >
           {COMPLAINT_TYPE_LABELS[complaint.type] ?? complaint.type}
         </Badge>
         <Badge
           variant="outline"
-          className={cn('h-5 px-1.5 text-[10px]', COMPLAINT_STATUS_BADGES[complaint.status])}
+          className={cn('h-5 px-1.5 text-[11px]', COMPLAINT_STATUS_BADGES[complaint.status])}
         >
           {COMPLAINT_STATUS_LABELS[complaint.status] ?? complaint.status}
         </Badge>
         <span
           className={cn(
-            'inline-flex h-5 items-center rounded-full px-1.5 text-[10px] font-medium',
+            'inline-flex h-5 items-center rounded-full border px-1.5 text-[11px] font-medium',
             COMPLAINT_SOURCE_BADGES[complaint.source] ?? 'bg-muted text-muted-foreground'
           )}
           title={complaint.source === 'scenario' ? 'Собрано ботом в диалоге' : 'Добавлено оператором'}
@@ -437,7 +452,7 @@ const ComplaintCard = memo(function ComplaintCard({
           // IMP-28-FEC: чип КП — primary-tint по гайду вместо фиксированных emerald (не скейлятся в dark)
           <Badge
             variant="outline"
-            className="h-5 px-1.5 text-[10px] bg-primary/10 text-primary border-primary/30 dark:bg-primary/15"
+            className="h-5 px-1.5 text-[11px] bg-primary/10 text-primary border-primary/30 dark:bg-primary/15"
             title={complaint.areaAddress ?? 'Контейнерная площадка'}
           >
             КП {complaint.areaLkCode}
@@ -566,7 +581,7 @@ const ComplaintCard = memo(function ComplaintCard({
             <>
               <Badge
                 variant="outline"
-                className="h-5 px-1.5 text-[10px] bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30"
+                className="h-5 px-1.5 text-[11px] bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30"
                 title={complaint.areaAddress ?? 'Контейнерная площадка'}
               >
                 КП {complaint.areaLkCode}
@@ -690,16 +705,28 @@ const ComplaintCard = memo(function ComplaintCard({
       </div>
     </article>
   );
-});
+}, (prev, next) =>
+  // IMP-34-D04 (FE-34-04): пропускаем рендер, когда жалоба не изменилась по полям
+  // и коллбэки/флаги карточки — те же (коллбэки стабилизированы useCallback + ref-зеркалом savingId)
+  complaintEqual(prev.complaint, next.complaint) &&
+  prev.botId === next.botId &&
+  prev.saving === next.saving &&
+  prev.escalating === next.escalating &&
+  prev.orderNumber === next.orderNumber &&
+  prev.onStatusChange === next.onStatusChange &&
+  prev.onShowFull === next.onShowFull &&
+  prev.onPatch === next.onPatch &&
+  prev.onGeocode === next.onGeocode &&
+  prev.onEscalate === next.onEscalate
+);
 
-export default function ComplaintsView({
+export default memo(function ComplaintsView({
   botId,
   onBack,
 }: {
   botId: string;
   onBack: () => void;
 }) {
-  const { toast } = useToast();
   const [items, setItems] = useState<ComplaintDto[]>([]);
   const [counts, setCounts] = useState<ComplaintCounts>({ total: 0, new: 0, inReview: 0, resolved: 0 });
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -708,7 +735,14 @@ export default function ComplaintsView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [savingId, setSavingId] = useState<string | null>(null);
+  // IMP-34-D04 (FE-34-24): state — для disabled/spinner карточек; ref — синхронное
+  // зеркало для гвардов колбэков, чтобы они не пересоздавались на каждом сохранении
+  const [savingId, setSavingIdState] = useState<string | null>(null);
+  const savingIdRef = useRef<string | null>(null);
+  const setSaving = useCallback((id: string | null) => {
+    savingIdRef.current = id;
+    setSavingIdState(id);
+  }, []);
   // IMP-25-26: идёт эскалация (POST заявки + PATCH orderId) — для спиннера кнопки
   const [escalatingId, setEscalatingId] = useState<string | null>(null);
   // IMP-25-26: номера заявок, созданных из жалоб в этой сессии (ComplaintDto несёт только orderId)
@@ -838,12 +872,13 @@ export default function ComplaintsView({
   };
 
   /** Оптимистичная смена статуса с откатом при ошибке (паттерн togglePin из inbox-view) */
-  // IMP-33-07: useCallback — стабильная ссылка для memo-карточек (deps: botId, savingId,
-  // toast — между сохранениями/поллингом идентичность не меняется; сигнатура совпадает
+  // IMP-33-07: useCallback — стабильная ссылка для memo-карточек (deps: botId, toast;
+  // IMP-34-D04 / FE-34-24: гвард «занято» читает savingIdRef, а не state — колбэк
+  // не пересоздаётся между сохранениями; сигнатура совпадает
   // с пропом onStatusChange: (complaint, status) => void)
   const changeStatus = useCallback(
     async (complaint: ComplaintDto, status: string) => {
-      if (savingId || status === complaint.status) return;
+      if (savingIdRef.current || status === complaint.status) return;
       const prevStatus = complaint.status;
       setItems((list) => list.map((c) => (c.id === complaint.id ? { ...c, status } : c)));
       setCounts((cnt) => {
@@ -852,7 +887,7 @@ export default function ComplaintsView({
         if (from === to) return cnt;
         return { ...cnt, [from]: Math.max(0, cnt[from] - 1), [to]: cnt[to] + 1 };
       });
-      setSavingId(complaint.id);
+      setSaving(complaint.id);
       try {
         const d = await api<{ item: ComplaintDto }>(`/api/bots/${botId}/complaints/${complaint.id}`, {
           method: 'PATCH',
@@ -874,10 +909,10 @@ export default function ComplaintsView({
           variant: 'destructive',
         });
       } finally {
-        setSavingId(null);
+        setSaving(null);
       }
     },
-    [botId, savingId, toast]
+    [botId, setSaving, toast]
   );
 
   // IMP-24-FE2-04: общий оптимистичный PATCH адреса/КП с откатом (паттерн changeStatus).
@@ -889,7 +924,7 @@ export default function ComplaintsView({
       successTitle: string
     ): Promise<boolean> => {
       // IMP-25-24: «занято» — тоже фейл, показываем тостом (тихих фейлов больше нет)
-      if (savingId) {
+      if (savingIdRef.current) {
         toast({
           title: 'Не удалось сохранить изменения',
           description: 'Другое изменение ещё сохраняется — повторите через мгновение.',
@@ -901,7 +936,7 @@ export default function ComplaintsView({
       setItems((list) =>
         list.map((c) => (c.id === complaint.id ? { ...c, ...patch } : c))
       );
-      setSavingId(complaint.id);
+      setSaving(complaint.id);
       try {
         const d = await api<{ item: ComplaintDto }>(
           `/api/bots/${botId}/complaints/${complaint.id}`,
@@ -925,17 +960,17 @@ export default function ComplaintsView({
         });
         return false;
       } finally {
-        setSavingId(null);
+        setSaving(null);
       }
     },
-    [botId, savingId, toast]
+    [botId, setSaving, toast]
   );
 
   // IMP-25-25: перегеокодировать точку жалобы — PATCH {geocode:true} (контракт 25-BE2).
   // Не оптимистично: координаты считает бэк, ответ — полный DTO.
   const geocodeComplaint = useCallback(
     async (complaint: ComplaintDto): Promise<boolean> => {
-      if (savingId) {
+      if (savingIdRef.current) {
         toast({
           title: 'Не удалось перегеокодировать',
           description: 'Другое изменение ещё сохраняется — повторите через мгновение.',
@@ -943,7 +978,7 @@ export default function ComplaintsView({
         });
         return false;
       }
-      setSavingId(complaint.id);
+      setSaving(complaint.id);
       try {
         const d = await api<{ item: ComplaintDto }>(
           `/api/bots/${botId}/complaints/${complaint.id}`,
@@ -968,17 +1003,17 @@ export default function ComplaintsView({
         });
         return false;
       } finally {
-        setSavingId(null);
+        setSaving(null);
       }
     },
-    [botId, savingId, toast]
+    [botId, setSaving, toast]
   );
 
   // IMP-25-26: эскалация — заявка из жалобы. POST /orders принимает адрес/точку/
   // клиента/телефон/комментарий (проверено по роуту), затем жалоба линкуется PATCH {orderId}.
   const escalateToOrder = useCallback(
     async (complaint: ComplaintDto): Promise<boolean> => {
-      if (savingId) {
+      if (savingIdRef.current) {
         toast({
           title: 'Не удалось создать заявку',
           description: 'Другое изменение ещё сохраняется — повторите через мгновение.',
@@ -986,7 +1021,7 @@ export default function ComplaintsView({
         });
         return false;
       }
-      setSavingId(complaint.id);
+      setSaving(complaint.id);
       setEscalatingId(complaint.id);
       try {
         const created = await api<{ order: { id: string; number: number } }>(
@@ -1023,11 +1058,11 @@ export default function ComplaintsView({
         });
         return false;
       } finally {
-        setSavingId(null);
+        setSaving(null);
         setEscalatingId(null);
       }
     },
-    [botId, savingId, toast]
+    [botId, setSaving, toast]
   );
 
   const submitAdd = async () => {
@@ -1086,12 +1121,13 @@ export default function ComplaintsView({
         <Button
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0 sm:h-9 sm:w-9"
+          className="h-11 w-11 sm:h-9 sm:w-9 shrink-0"
           onClick={onBack}
           aria-label="Назад"
         >
           <ChevronLeft className="h-4 w-4" />
         </Button>
+        {/* IMP-34-D01: блок заголовка — иконка внутри h1, подзаголовок под ним */}
         <div className="min-w-0 flex-1">
           <h1 className="flex items-center gap-2 text-lg font-bold tracking-tight sm:text-2xl">
             <MessageCircleWarning className="h-5 w-5 shrink-0 text-primary sm:h-6 sm:w-6" aria-hidden />
@@ -1101,7 +1137,7 @@ export default function ComplaintsView({
             Жалобы клиентов из бота и ручные
           </p>
         </div>
-        <Button className="min-h-11 shrink-0 sm:min-h-9" onClick={() => setAddOpen(true)}>
+        <Button className="h-11 shrink-0 sm:h-9" onClick={() => setAddOpen(true)}>
           <Plus className="h-4 w-4" aria-hidden />
           <span className="hidden sm:inline">Добавить вручную</span>
           <span className="sm:hidden">Добавить</span>
@@ -1118,21 +1154,23 @@ export default function ComplaintsView({
             onClick={() => setStatusFilter(f.key)}
             aria-pressed={statusFilter === f.key}
             className={cn(
-              'inline-flex min-h-11 items-center rounded-full px-3 text-xs font-medium transition-colors sm:min-h-0 sm:py-1.5',
+              // IMP-34-D02: чип фильтра — 44px touch target на мобиле, 32px на desktop
+              'inline-flex h-11 items-center rounded-full border px-3 text-xs font-medium transition-colors sm:h-8',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
               statusFilter === f.key
-                ? 'border border-transparent bg-primary text-primary-foreground'
+                ? 'border-transparent bg-primary text-primary-foreground'
                 : // IMP-28-FEC: неактивный чип — полупрозрачный, hover green-tint
-                  'border bg-background/50 text-muted-foreground hover:bg-primary/10 hover:text-foreground dark:bg-white/5 dark:hover:bg-primary/15'
+                  'border-border/60 bg-background/50 text-muted-foreground hover:bg-primary/10 hover:text-foreground dark:bg-white/5 dark:hover:bg-primary/15'
             )}
           >
             {f.label}
             {f.count > 0 && (
               <span
                 className={cn(
-                  'ml-1.5 inline-flex items-center rounded-full px-1.5 text-[10px] tabular-nums',
+                  'ml-1.5 inline-flex items-center rounded-full px-1.5 text-[11px] tabular-nums',
                   f.accent && statusFilter !== f.key
-                    ? 'bg-amber-100 font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                    ? // IMP-34-D02: accent-счётчик «Новые» — amber-tint вместо плотного amber-100
+                      'bg-amber-500/15 font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
                     : // IMP-28-FEC: счётчик на активном чипе — затемняющая капсула:
                       // bg-white/20 высветлял подложку и ронял контраст белого текста с новым primary (4.6:1);
                       // black/10 в light углубляет фон, white/15 в dark высветляет под тёмный текст
@@ -1196,7 +1234,8 @@ export default function ComplaintsView({
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
           <div className="mx-auto max-w-3xl space-y-2">
-            {items.map((c) => (
+            {/* IMP-34-D04 (FE-34-04): кап отрисовки — первые RENDER_CAP карточек, честная подпись под списком */}
+            {items.slice(0, RENDER_CAP).map((c) => (
               <ComplaintCard
                 key={c.id}
                 complaint={c}
@@ -1213,6 +1252,11 @@ export default function ComplaintsView({
                 onEscalate={escalateToOrder}
               />
             ))}
+            {items.length > RENDER_CAP && (
+              <p role="note" className="pt-1 text-center text-xs text-muted-foreground">
+                Показаны первые {RENDER_CAP} из {items.length} — уточните фильтр
+              </p>
+            )}
             {nextCursor && (
               <div className="flex justify-center pt-1">
                 <Button
@@ -1367,4 +1411,4 @@ export default function ComplaintsView({
       </Dialog>
     </div>
   );
-}
+});

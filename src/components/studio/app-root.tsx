@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   Eye,
@@ -29,7 +29,7 @@ import type {
   ViewKey,
 } from '@/lib/studio-types';
 import { COMPLAINT_TYPE_LABELS } from '@/lib/studio-types';
-import { useToast } from '@/hooks/use-toast';
+import { toast } from '@/hooks/use-toast';
 import { ToastAction } from '@/components/ui/toast';
 import { Button } from '@/components/ui/button';
 import {
@@ -273,7 +273,6 @@ function ProfileDialog({
   onOpenChange: (open: boolean) => void;
   user: SessionUser;
 }) {
-  const { toast } = useToast();
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   // IMP-FE21-11 паттерн: глаз-тогглы с aria-pressed и focus-ring
@@ -454,7 +453,6 @@ function NotificationsWatcher({
   }) => void;
   onOpenTarget: (t: NotificationTarget) => void;
 }) {
-  const { toast } = useToast();
   const sinceRef = useRef<string>(new Date().toISOString());
   const shownRef = useRef<Set<string>>(new Set());
   // IMP-FE21-24: подряд идущие сбои поллинга; с 3-го — один тост «нет связи»
@@ -688,7 +686,18 @@ export default function AppRoot() {
       openConvs: number;
       complaints: number;
       unreadConvs: number; // IMP-29-B2
-    }) => setBadges(t),
+    }) =>
+      // IMP-34-FE-03: опрос каждые 12с присылает свежий объект всегда — без
+      // shallow-сравнения каждое обновление рендерило бы всю оболочку.
+      // Счётчики не изменились → возвращаем прежний объект, React пропускает рендер.
+      setBadges((prev) =>
+        prev.newOrders === t.newOrders &&
+        prev.openConvs === t.openConvs &&
+        prev.complaints === t.complaints &&
+        prev.unreadConvs === t.unreadConvs
+          ? prev
+          : t
+      ),
     []
   );
 
@@ -884,6 +893,46 @@ export default function AppRoot() {
     return () => window.removeEventListener('keydown', onKey);
   }, [user]);
 
+  // IMP-34-FE-03: стабильные пропсы для memo-обёрток view-компонентов.
+  // Объекты бота собираются в useMemo (прежние литералы в JSX давали новую ссылку
+  // на каждый рендер AppRoot — memo у view-компонентов не срабатывал), колбэки —
+  // в useCallback с пустым списком зависимостей. Зависимости — примитивы бота
+  // (id/name/status), а не сам объект: смена объекта с теми же полями (например,
+  // выбор бота из уведомления) не пересоздаёт пропсы.
+  const botId = currentBot?.id ?? null;
+  const botName = currentBot?.name ?? null;
+  const botStatus = currentBot?.status ?? null;
+  const editorBot = useMemo(
+    () =>
+      botId !== null && botName !== null && botStatus !== null
+        ? { id: botId, name: botName, status: botStatus }
+        : null,
+    [botId, botName, botStatus]
+  );
+  const lightBot = useMemo(
+    () => (botId !== null && botName !== null ? { id: botId, name: botName } : null),
+    [botId, botName]
+  );
+  // Бейджи навигации — тоже стабильный объект (badges меняется только при фактическом
+  // изменении счётчиков, см. onTotals выше)
+  const shellBadges = useMemo(
+    () => ({ inbox: badges.unreadConvs, orders: badges.newOrders, complaints: badges.complaints }),
+    [badges]
+  );
+
+  const goDashboard = useCallback(() => setView('dashboard'), []);
+  const onOpenInbox = useCallback(() => setView('inbox'), []);
+  const onOpenEditor = useCallback(() => setView('editor'), []);
+  const clearChatFocus = useCallback(() => setChatFocus(null), []);
+  const clearOrderFocus = useCallback(() => setOrderFocus(null), []);
+  const clearKpFocus = useCallback(() => setKpFocus(null), []);
+  const openPalette = useCallback(() => setPaletteOpen(true), []);
+  const openProfile = useCallback(() => setProfileOpen(true), []);
+  const onRenamed = useCallback(
+    (name: string, status: string) => setCurrentBot((b) => (b ? { ...b, name, status } : b)),
+    []
+  );
+
   if (loading) {
     return (
       // IMP-28-FEA: стеклянный экран загрузки — пульсирующий логотип в glass-кружке на фоне body::before
@@ -913,9 +962,9 @@ export default function AppRoot() {
       // IMP-29-B2: бейдж «Входящие» — непрочитанные диалоги (operatorReadAt),
       // а не все открытые: просмотр диалога теперь сбрасывает бейдж ≤12с.
       // shell.tsx Badge скрывает бейдж при 0 (if (!count) return null).
-      badges={{ inbox: badges.unreadConvs, orders: badges.newOrders, complaints: badges.complaints }}
-      onOpenPalette={() => setPaletteOpen(true)}
-      onOpenProfile={() => setProfileOpen(true)}
+      badges={shellBadges}
+      onOpenPalette={openPalette}
+      onOpenProfile={openProfile}
       onLogout={logout}
     >
       <ProfileDialog open={profileOpen} onOpenChange={setProfileOpen} user={user} />
@@ -938,51 +987,49 @@ export default function AppRoot() {
           onOpenView={setView}
         />
       )}
-      {view === 'editor' && currentBot && (
+      {view === 'editor' && editorBot && (
         <EditorView
-          key={currentBot.id}
-          bot={{ id: currentBot.id, name: currentBot.name, status: currentBot.status }}
-          onBack={() => setView('dashboard')}
-          onOpenInbox={() => setView('inbox')}
-          onRenamed={(name, status) =>
-            setCurrentBot((b) => (b ? { ...b, name, status } : b))
-          }
+          key={editorBot.id}
+          bot={editorBot}
+          onBack={goDashboard}
+          onOpenInbox={onOpenInbox}
+          onRenamed={onRenamed}
         />
       )}
-      {view === 'ai' && currentBot && (
+      {view === 'ai' && editorBot && (
         <AiAssistantView
-          key={currentBot.id}
-          bot={{ id: currentBot.id, name: currentBot.name, status: currentBot.status }}
-          onBack={() => setView('dashboard')}
-          onOpenInbox={() => setView('inbox')}
+          key={editorBot.id}
+          bot={editorBot}
+          onBack={goDashboard}
+          onOpenInbox={onOpenInbox}
         />
       )}
-      {view === 'channels' && currentBot && (
+      {view === 'channels' && editorBot && (
         <ChannelsView
-          key={currentBot.id}
-          bot={{ id: currentBot.id, name: currentBot.name, status: currentBot.status }}
-          onBack={() => setView('dashboard')}
-          onOpenEditor={() => setView('editor')}
+          key={editorBot.id}
+          bot={editorBot}
+          onBack={goDashboard}
+          onOpenEditor={onOpenEditor}
         />
       )}
-      {view === 'inbox' && currentBot && (
+      {view === 'inbox' && lightBot && (
         <InboxView
-          key={currentBot.id}
-          bot={{ id: currentBot.id, name: currentBot.name }}
-          onBack={() => setView('dashboard')}
+          key={lightBot.id}
+          bot={lightBot}
+          onBack={goDashboard}
           focusConversationId={chatFocus}
-          onFocusConsumed={() => setChatFocus(null)}
+          onFocusConsumed={clearChatFocus}
         />
       )}
-      {view === 'orders' && currentBot && (
+      {view === 'orders' && lightBot && (
         <OrdersView
-          key={currentBot.id}
-          bot={{ id: currentBot.id, name: currentBot.name }}
-          onBack={() => setView('dashboard')}
+          key={lightBot.id}
+          bot={lightBot}
+          onBack={goDashboard}
           focusOrderId={orderFocus}
-          onFocusConsumed={() => setOrderFocus(null)}
+          onFocusConsumed={clearOrderFocus}
           kpFocusArea={kpFocus} // IMP-26-06: КП из реестра — карта + KpDialog
-          onKpFocusConsumed={() => setKpFocus(null)} // IMP-26-06
+          onKpFocusConsumed={clearKpFocus} // IMP-26-06
         />
       )}
       {/* IMP-23-TAB-02: вкладки «Обращения» и «Реестр КП» — по образцу InboxView */}
@@ -990,11 +1037,11 @@ export default function AppRoot() {
         <ComplaintsView
           key={currentBot.id}
           botId={currentBot.id}
-          onBack={() => setView('dashboard')}
+          onBack={goDashboard}
         />
       )}
       {view === 'areas' && currentBot && (
-        <AreasView key={currentBot.id} botId={currentBot.id} onBack={() => setView('dashboard')} />
+        <AreasView key={currentBot.id} botId={currentBot.id} onBack={goDashboard} />
       )}
       {(view !== 'dashboard' && !currentBot) && (
         <section className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
@@ -1007,7 +1054,7 @@ export default function AppRoot() {
               Сначала выберите бота на дашборде — конструктор, каналы и остальные разделы работают с выбранным ботом.
             </p>
           </div>
-          <Button onClick={() => setView('dashboard')}>
+          <Button onClick={goDashboard}>
             <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
             Перейти к списку ботов
           </Button>

@@ -31,6 +31,8 @@ function mytkoSummary(configJson: string): { enabled: boolean; hasToken: boolean
 /**
  * Санитайзер бота: mytkoConfig (содержит token/пароли) не покидает сервер,
  * вместо него — mytko:{enabled,hasToken} (IMP-BE21-01).
+ * updatedAt отдаётся как есть (Date → ISO в JSON) — по нему работает CAS
+ * автосохранения сценария (baseUpdatedAt, IMP-34-BE-03).
  */
 function sanitizeBot(bot: Bot) {
   return {
@@ -110,6 +112,20 @@ export async function PUT(req: NextRequest, { params }: Params) {
     // normalizeFlow принимает объект {nodes,edges} (или JSON-строку) и возвращает
     // либо нормализованную строку JSON, либо ошибку для 400.
     if (body.flow !== undefined) {
+      // IMP-34-BE-03: CAS автосохранения сценария. Клиент присылает baseUpdatedAt
+      // (updatedAt из последнего ответа сервера); если сценарий успел измениться
+      // в другой вкладке — 409 без записи, клиент перезагружает сценарий.
+      // Без baseUpdatedAt — прежнее поведение (последняя запись побеждает).
+      if (typeof body.baseUpdatedAt === 'string') {
+        const cur = await db.bot.findUnique({ where: { id: bot.id }, select: { updatedAt: true } });
+        const base = new Date(body.baseUpdatedAt);
+        if (!cur || cur.updatedAt.getTime() !== base.getTime()) {
+          return NextResponse.json(
+            { error: 'Сценарий изменён в другой вкладке', code: 'conflict' },
+            { status: 409 }
+          );
+        }
+      }
       const v = normalizeFlow(body.flow);
       if (!v.ok) return NextResponse.json({ error: v.error }, { status: 400 });
       data.flow = v.flow;

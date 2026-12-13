@@ -94,6 +94,18 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // IMP-34-SEC (BE-34-01): снапшоты лежат в git — сессионные токены в них скомпрометированы.
+  // После восстановления гасим ВСЕ сессии (пользователи перелогинятся — это безопасный дефолт).
+  try {
+    const { Database } = await import('bun:sqlite');
+    const sqlite = new Database(DB_PATH);
+    const r = sqlite.query('DELETE FROM Session').run();
+    sqlite.close();
+    log(`сессии из снапшота аннулированы: ${r.changes}`);
+  } catch (e) {
+    log(`очистка сессий не удалась (не критично): ${String(e)}`);
+  }
+
   // контроль: пользователи вернулись
   const db2 = new PrismaClient();
   try {

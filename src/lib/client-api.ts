@@ -31,17 +31,49 @@ export function clearAuthToken(): void {
   }
 }
 
-export async function api<T>(url: string, options?: RequestInit): Promise<T> {
+/** Таймаут запроса по умолчанию (IMP-34-FE-28) */
+const DEFAULT_TIMEOUT_MS = 30_000;
+
+export async function api<T>(
+  url: string,
+  options?: RequestInit & { timeoutMs?: number }
+): Promise<T> {
+  // IMP-34-FE-28: таймаут по умолчанию 30с — зависший fetch больше не держит
+  // кнопку «Сохраняю…» вечностью. signal вызывающего приоритетнее: тогда
+  // таймаут не подмешивается (иначе abort «чужого» сигнала был бы неотличим от таймаута).
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: callerSignal, ...rest } = options ?? {};
+  let timeoutSignal: AbortSignal | undefined;
+  if (!callerSignal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    timeoutSignal = AbortSignal.timeout(timeoutMs);
+  }
+  const signal = callerSignal ?? timeoutSignal;
+
   const token = getAuthToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...((options?.headers as Record<string, string>) ?? {}),
+    ...((rest.headers as Record<string, string>) ?? {}),
   };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(url, { ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(url, { ...rest, headers, signal });
+  } catch (e) {
+    // IMP-34-FE-28: таймаут — это не HTTP-статус, поэтому status: 0 (сеть/abort);
+    // имя AbortError сохраняем, чтобы вызывающий код мог отличить отмену от прочих сбоев
+    if (e instanceof Error && e.name === 'AbortError') {
+      throw Object.assign(new Error('Превышено время ожидания ответа'), {
+        status: 0,
+        name: 'AbortError',
+      });
+    }
+    throw e;
+  }
 
-  // Потеряли авторизацию не на форме входа — сбрасываем токен и уводим на экран входа
+  // Потеряли авторизацию не на форме входа — сбрасываем токен и уводим на экран входа.
+  // IMP-34-FE-28: исключение — ТОЛЬКО login/register (там 401 = «неверный пароль»,
+  // а не потеря сессии). /api/auth/me и /api/auth/password 401 обрабатывают как
+  // остальные маршруты: токен очищается, слушатель bstudio:unauthorized показывает экран входа.
   if (res.status === 401 && !url.startsWith('/api/auth/login') && !url.startsWith('/api/auth/register')) {
     clearAuthToken();
     if (typeof window !== 'undefined') {

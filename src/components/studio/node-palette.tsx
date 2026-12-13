@@ -51,7 +51,8 @@ export default function NodePalette({
             onClick={() => onAdd(type)}
             title={`${meta.title} — ${meta.description}`}
             aria-label={`${meta.title}: ${meta.description}`}
-            className="group glass-hover border bg-card/85 dark:bg-card/90 flex min-h-11 w-full cursor-grab items-center gap-2.5 rounded-lg p-2 text-left hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/40 active:cursor-grabbing active:bg-primary/10 active:ring-1 active:ring-primary/30 dark:hover:bg-primary/15 dark:active:bg-primary/15"
+            // IMP-34-D13: p-2.5 (было p-2) — плотнее паддинг под двухстрочное описание
+            className="group glass-hover border bg-card/85 dark:bg-card/90 flex min-h-11 w-full cursor-grab items-center gap-2.5 rounded-lg p-2.5 text-left hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/40 active:cursor-grabbing active:bg-primary/10 active:ring-1 active:ring-primary/30 dark:hover:bg-primary/15 dark:active:bg-primary/15"
           >
             <div
               className={cn(
@@ -64,9 +65,10 @@ export default function NodePalette({
             >
               <Icon className="h-4 w-4" aria-hidden />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-xs font-medium leading-tight">{meta.title}</div>
-              <div className="truncate text-[10px] leading-tight text-muted-foreground">
+              {/* IMP-34-D13: описание в две строки (было truncate) и 11px вместо 10px */}
+              <div className="line-clamp-2 text-[11px] leading-tight text-muted-foreground">
                 {meta.description}
               </div>
             </div>
@@ -74,7 +76,8 @@ export default function NodePalette({
           </button>
         );
       })}
-      <p className="px-1 pt-2 text-[10px] leading-relaxed text-muted-foreground">
+      {/* IMP-34-D13: пол 11px для подписи-подсказки */}
+      <p className="px-1 pt-2 text-[11px] leading-relaxed text-muted-foreground">
         Перетащите блок на полотно или кликните, чтобы добавить. Соединяйте блоки, потянув за точку снизу.
       </p>
     </div>

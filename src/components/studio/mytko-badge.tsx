@@ -32,7 +32,7 @@ export function MytkoBadge({
     <Badge
       variant="outline"
       title={badge.title}
-      className={cn('h-4 shrink-0 px-1 text-[9px]', badge.cls, DARK_CLS[key], className)}
+      className={cn('h-5 shrink-0 px-1.5 text-[11px]', badge.cls, DARK_CLS[key], className)}
     >
       {badge.label}
     </Badge>

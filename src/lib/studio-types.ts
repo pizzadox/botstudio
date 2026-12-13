@@ -42,7 +42,7 @@ export interface BotDetail {
 export interface ChannelItem {
   id: string;
   botId: string;
-  type: 'telegram' | 'whatsapp' | 'max' | 'web';
+  type: 'telegram' | 'whatsapp' | 'max' | 'web' | 'bitrix24';
   title: string;
   /** @deprecated с волны 21 сервер отдаёт только tokenMasked — поле не заполняется */
   token?: string | null;
@@ -54,6 +54,16 @@ export interface ChannelItem {
   secret: string;
   /** Готовый URL вебхука (собирается на сервере из secret) */
   webhookUrl?: string;
+  /** IMP-34-B24: публичная часть настроек Битрикс24 (секреты не покидают сервер) */
+  b24?: {
+    portal: string;
+    botRegistered: boolean;
+    botName?: string | null;
+    eventMode: 'fetch' | 'webhook';
+    notifyUserId?: number | null;
+    /** Число отправленных в CRM лидов по каналу — для бейджа */
+    leadsCount?: number;
+  } | null;
   active: boolean;
   lastStatus: string | null;
   createdAt: string;
@@ -171,6 +181,13 @@ export interface OrderDto {
   /** Сводка из MyTKO (машина/факт вывоза или пояснение) */
   mytkoInfo: string | null;
   mytkoError: string | null;
+  /** IMP-34-B24: лид в CRM Битрикс24 */
+  b24LeadId: number | null;
+  b24LeadStatus: string | null;
+  b24SyncAt: string | null;
+  b24Error: string | null;
+  /** Ссылка на карточку лида (строится сервером из портала) */
+  b24LeadUrl?: string | null;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -192,27 +209,54 @@ export interface OrderMessageDto {
   createdAt: string;
 }
 
-/** Метки синхронизации с MyTKO (везде, где видна заявка) */
+/** IMP-34-D03: метки синхронизации с MyTKO (везде, где видна заявка) — tint-паттерн
+ *  bg-*-500/10 + text-*-800 + border-*-500/30 (dark-пары /15 + text-*-300); hue сохранены */
 export const MYTKO_BADGES: Record<string, { label: string; cls: string; title: string }> = {
   synced: {
     label: 'MyTKO ✓',
-    cls: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    cls: 'bg-emerald-500/10 text-emerald-800 border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300',
     title: 'Синхронизировано с MyTKO (Чистая логистика)',
   },
   error: {
     label: 'MyTKO !',
-    cls: 'bg-rose-100 text-rose-800 border-rose-200',
+    cls: 'bg-rose-500/10 text-rose-800 border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300',
     title: 'Ошибка синхронизации с MyTKO — нажмите «Синхронизировать» в карточке заявки',
   },
   none: {
     label: 'MyTKO —',
-    cls: 'bg-slate-100 text-slate-500 border-slate-200',
+    cls: 'bg-slate-500/10 text-slate-600 border-slate-500/30 dark:bg-slate-500/15 dark:text-slate-300',
     title: 'Не синхронизировано с MyTKO',
   },
 };
 
 export function mytkoBadgeKey(status: string | null | undefined): 'synced' | 'error' | 'none' {
   if (status === 'synced' || status === 'error') return status;
+  return 'none';
+}
+
+/** IMP-34-B24: метки лида в CRM Битрикс24 (по образцу MYTKO_BADGES) */
+export const B24_LEAD_BADGES: Record<string, { label: string; cls: string; title: string }> = {
+  sent: {
+    label: 'Б24 ✓',
+    cls: 'bg-sky-100 text-sky-800 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30',
+    title: 'Заявка передана в CRM Битрикс24 в виде лида',
+  },
+  error: {
+    label: 'Б24 !',
+    cls: 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
+    title: 'Не удалось передать заявку в Битрикс24 — нажмите «Отправить в Битрикс24» в карточке заявки',
+  },
+  none: {
+    label: 'Б24 —',
+    cls: 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-500/15 dark:text-slate-300 dark:border-slate-500/30',
+    title: 'Заявка ещё не передана в Битрикс24',
+  },
+};
+
+export function b24BadgeKey(order: { b24LeadId: number | null; b24Error: string | null } | null | undefined): 'sent' | 'error' | 'none' {
+  if (!order) return 'none';
+  if (order.b24LeadId != null) return 'sent';
+  if (order.b24Error) return 'error';
   return 'none';
 }
 
@@ -224,12 +268,14 @@ export const ORDER_STATUS_LABELS: Record<string, string> = {
   cancelled: 'Отменена',
 };
 
+/** IMP-34-D03: tint-паттерн бейджей статуса заявки — bg-*-500/10 + text-*-800 +
+ *  border-*-500/30 (dark-пары /15 + text-*-300) вместо плотных bg-*-100 */
 export const ORDER_STATUS_BADGES: Record<string, string> = {
-  new: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
-  assigned: 'bg-sky-100 text-sky-800 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30',
-  in_progress: 'bg-violet-100 text-violet-800 border-violet-200 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/30',
-  completed: 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
-  cancelled: 'bg-slate-200 text-slate-600 border-slate-300 dark:bg-slate-500/15 dark:text-slate-300 dark:border-slate-500/30',
+  new: 'bg-amber-500/10 text-amber-800 border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300',
+  assigned: 'bg-sky-500/10 text-sky-800 border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300',
+  in_progress: 'bg-violet-500/10 text-violet-800 border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-300',
+  completed: 'bg-emerald-500/10 text-emerald-800 border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300',
+  cancelled: 'bg-slate-500/10 text-slate-600 border-slate-500/30 dark:bg-slate-500/15 dark:text-slate-300',
 };
 
 export const ORDER_TYPE_LABELS: Record<string, string> = {
@@ -249,6 +295,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   whatsapp: 'WhatsApp',
   max: 'MAX',
   web: 'Сайт',
+  bitrix24: 'Битрикс24',
   simulator: 'Симулятор',
 };
 
@@ -256,6 +303,7 @@ export const SOURCE_COLORS: Record<string, string> = {
   telegram: 'bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300',
   whatsapp: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
   max: 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300',
+  bitrix24: 'bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300',
   web: 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
   simulator: 'bg-slate-200 text-slate-700 dark:bg-slate-500/15 dark:text-slate-300',
 };
@@ -371,18 +419,18 @@ export const COMPLAINT_SOURCE_LABELS: Record<string, string> = {
   manual: 'Вручную',
 };
 
-/** Цвета бейджей статуса — по образцу ORDER_STATUS_BADGES */
+/** Цвета бейджей статуса — по образцу ORDER_STATUS_BADGES (IMP-34-D03: tint-паттерн) */
 export const COMPLAINT_STATUS_BADGES: Record<string, string> = {
-  new: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
-  in_review: 'bg-sky-100 text-sky-800 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30',
+  new: 'bg-amber-500/10 text-amber-800 border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300',
+  in_review: 'bg-sky-500/10 text-sky-800 border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300',
   resolved:
-    'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+    'bg-emerald-500/10 text-emerald-800 border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300',
 };
 
-/** Цвета бейджей источника — по образцу SOURCE_COLORS */
+/** Цвета бейджей источника — по образцу SOURCE_COLORS (IMP-34-D03: тот же tint-паттерн) */
 export const COMPLAINT_SOURCE_BADGES: Record<string, string> = {
-  scenario: 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300',
-  manual: 'bg-slate-200 text-slate-700 dark:bg-slate-500/15 dark:text-slate-300',
+  scenario: 'bg-violet-500/10 text-violet-800 border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-300',
+  manual: 'bg-slate-500/10 text-slate-600 border-slate-500/30 dark:bg-slate-500/15 dark:text-slate-300',
 };
 
 /** Ключ в ComplaintCounts для статуса жалобы (status 'in_review' → counts.inReview) */

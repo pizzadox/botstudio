@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { getSessionUser } from '@/lib/auth';
 import { tryParseMytkoConfig } from '@/lib/mytko'; // hotfix op-map-mytko-secret
+import { loadB24LeadUrlResolver } from '@/app/api/bots/[id]/orders/[orderId]/bitrix24/route'; // IMP-34-B24-07
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -54,12 +55,20 @@ async function conversationOrders(req: NextRequest, { params }: Params) {
       mytkoStatus: true,
       mytkoInfo: true,
       mytkoSyncAt: true,
+      // IMP-34-B24-07: лид Битрикс24 (ссылка на карточку строится ниже, один канал на запрос)
+      b24LeadId: true,
+      b24LeadStatus: true,
+      b24SyncAt: true,
+      b24Error: true,
       createdAt: true,
     },
   });
 
+  // IMP-34-B24-07: meta канала Битрикс24 читается один раз (без N+1), только если есть лиды
+  const b24LeadUrl = orders.some((o) => o.b24LeadId != null) ? await loadB24LeadUrlResolver(bot.id) : () => null;
+
   return NextResponse.json({
-    orders,
+    orders: orders.map((o) => ({ ...o, b24LeadUrl: b24LeadUrl(o.b24LeadId) })),
     mytkoEnabled: tryParseMytkoConfig(bot.mytkoConfig).cfg.enabled, // hotfix op-map-mytko-secret: не падаем на потере APP_SECRET
   });
 }

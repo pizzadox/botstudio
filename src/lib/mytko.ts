@@ -100,9 +100,17 @@ export function decryptMytkoSecret(stored: string): string {
 /**
  * Сериализация mytkoConfig для записи в БД: пароль шифруется (при заданном APP_SECRET).
  * Все записи конфига должны идти через неё — иначе пароль вернётся в БД plaintext'ом.
+ * IMP-34-BE-08d: значение, которое уже начинается с 'enc:v1:' (нерасшифрованный
+ * пароль из tryParseMytkoConfig — APP_SECRET потерян/не совпал), пишется КАК ЕСТЬ:
+ * повторное «шифрование» шифроблока новым ключом безвозвратно портило бы пароль.
  */
 export function serializeMytkoConfig(cfg: MytkoConfig): string {
-  return JSON.stringify({ ...cfg, password: cfg.password ? encryptMytkoSecret(cfg.password) : '' });
+  const password = cfg.password
+    ? cfg.password.startsWith(ENC_PREFIX)
+      ? cfg.password
+      : encryptMytkoSecret(cfg.password)
+    : '';
+  return JSON.stringify({ ...cfg, password });
 }
 
 // ─── Конфигурация ─────────────────────────────────────────────────────────────
@@ -183,8 +191,15 @@ export function parseMytkoConfig(raw: string | null | undefined): MytkoConfig {
  * а APP_SECRET потерян/не совпадает — parseMytkoConfig бросает исключение и раньше
  * валил ЦЕЛИККОМ зависящие роуты (список заявок + карта). tryParseMytkoConfig
  * возвращает конфиг с ВСЕМИ несекретными полями (apiUrl/username/enabled/токен —
- * токен в БД не шифруется), password: '' и authError с понятным текстом —
- * пользователь перезадаёт пароль в настройках интеграции.
+ * токен в БД не шифруется), authError с понятным текстом — пользователь перезадаёт
+ * пароль в настройках интеграции.
+ *
+ * IMP-34-BE-08d: в cfg.password сохраняется ИСХОДНАЯ строка 'enc:v1:…' (не ''):
+ * hasPassword остаётся true (пароль в БД есть, он просто не расшифровывается),
+ * а serializeMytkoConfig пишет её как есть — любое сохранение конфига (свежий токен,
+ * смена настроек) больше не затирает зашифрованный пароль пустой строкой.
+ * Передавать такой cfg.password в аутентификацию нельзя — роуты при authError
+ * требуют ввод пароля заново.
  */
 export function tryParseMytkoConfig(raw: string | null | undefined): { cfg: MytkoConfig; authError: string | null } {
   try {
@@ -192,7 +207,8 @@ export function tryParseMytkoConfig(raw: string | null | undefined): { cfg: Mytk
   } catch (e) {
     const authError = e instanceof Error ? e.message : 'Ошибка конфигурации MyTKO';
     console.error('[mytko] конфиг не расшифровывается:', authError);
-    // Сохраняем несекретные поля — интеграция видна в настройках, пароль пуст
+    // Сохраняем несекретные поля — интеграция видна в настройках; зашифрованный
+    // пароль — в исходном виде (см. IMP-34-BE-08d выше), plaintext не трогаем
     let parsed: Record<string, unknown> = {};
     try {
       parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
@@ -200,12 +216,13 @@ export function tryParseMytkoConfig(raw: string | null | undefined): { cfg: Mytk
       /* битый JSON — вернём пустой каркас */
     }
     const d = (parsed.directions ?? {}) as Record<string, unknown>;
+    const storedPassword = typeof parsed.password === 'string' ? parsed.password : '';
     return {
       cfg: {
         enabled: parsed.enabled === true,
         apiUrl: typeof parsed.apiUrl === 'string' ? parsed.apiUrl : '',
         username: typeof parsed.username === 'string' ? parsed.username : '',
-        password: '',
+        password: storedPassword.startsWith(ENC_PREFIX) ? storedPassword : '',
         lkCodes: typeof parsed.lkCodes === 'string' ? parsed.lkCodes : '',
         useAllAreas: parsed.useAllAreas === true,
         directions: {
@@ -675,25 +692,87 @@ export function normText(s: string): string {
     .trim();
 }
 
-/** Ищем факт вывоза, совпадающий с адресом/городом заявки */
+/** Типы слов адреса («улица», «д.», «к.») — не участвуют в матче улиц */
+const ADDRESS_STOPWORDS = new Set([
+  'улица', 'ул', 'проспект', 'пр', 'переулок', 'пер', 'шоссе', 'ш', 'площадь', 'пл',
+  'набережная', 'наб', 'бульвар', 'бул', 'проезд', 'тупик', 'аллея', 'дорога',
+  'микрорайон', 'мкр', 'мкрн', 'квартал', 'линия', 'дом', 'д', 'строение', 'стр',
+  'корпус', 'корп', 'к', 'литера', 'лит', 'офис', 'оф', 'квартира', 'кв',
+  'помещение', 'пом', 'этаж', 'эт', 'владение', 'вл', 'город', 'г',
+]);
+
+/** Токен с цифрой — кандидат в номер дома («12», «12а», «5/3», «12к1») */
+function isHouseToken(t: string): boolean {
+  return /\d/.test(t);
+}
+
+/** Токен области (hay) совпадает с номером дома заявки: равен или «дом + буква/корпус»
+ *  («12» ↔ «12а», «12к1»), но не «120»/«112» */
+function hayTokenMatchesHouse(hayToken: string, house: string): boolean {
+  if (hayToken === house) return true;
+  return (
+    hayToken.length > house.length &&
+    hayToken.startsWith(house) &&
+    !/\d/.test(hayToken[house.length])
+  );
+}
+
+/**
+ * Ищем факт вывоза, совпадающий с заявкой.
+ * IMP-34-BE-06: раньше хватало ОДНОГО слова длиной ≥4 из «город + адрес» как
+ * подстроки в названии КП — «новгород»/«ленинградская» матрили первый попавшийся
+ * отчёт. Теперь:
+ *  - известен код КП заявки (areaLkCode) — матч ТОЛЬКО по коду (адрес не смотрим);
+ *  - иначе адрес токенизируется (normText): выкидываются слова названия города,
+ *    типы слов («улица», «д.»), всё короче 4 символов без цифр;
+ *    дом — токен с цифрой (любой длины), улица — токен ≥4 без цифр;
+ *    матч = (дом И ≥1 слово улицы) ИЛИ ≥2 слова улицы — по ТОЧНЫМ токенам
+ *    названия КП (areaName), без подстрок. Нет совпадения → null.
+ */
 function matchReport(
-  order: { city?: string | null; address?: string | null },
+  order: { city?: string | null; address?: string | null; areaLkCode?: string | null },
   reports: MytkoDriverReport[]
 ): MytkoDriverReport | null {
-  const addr = normText(`${order.city ?? ''} ${order.address ?? ''}`);
-  if (!addr) return null;
-  const words = addr.split(' ').filter((w) => w.length >= 4);
+  if (order.areaLkCode) {
+    const code = normText(order.areaLkCode);
+    if (!code) return null;
+    return reports.find((r) => !!r.lkCode && normText(r.lkCode) === code) ?? null;
+  }
+
+  const cityTokens = new Set(normText(order.city ?? '').split(' ').filter(Boolean));
+  const houses: string[] = [];
+  const streets: string[] = [];
+  for (const t of normText(order.address ?? '').split(' ').filter(Boolean)) {
+    if (cityTokens.has(t) || ADDRESS_STOPWORDS.has(t)) continue;
+    if (isHouseToken(t)) houses.push(t);
+    else if (t.length >= 4) streets.push(t);
+  }
+  if (houses.length === 0 && streets.length === 0) return null;
+
   for (const r of reports) {
-    const hay = normText(`${r.areaName ?? ''} ${r.lkCode ?? ''}`);
-    if (!hay) continue;
-    if (words.some((w) => hay.includes(w))) return r;
+    const hayTokens = new Set(normText(r.areaName ?? '').split(' ').filter(Boolean));
+    if (hayTokens.size === 0) continue;
+    const houseHit = houses.some((h) => {
+      for (const ht of hayTokens) if (hayTokenMatchesHouse(ht, h)) return true;
+      return false;
+    });
+    if (houseHit && streets.length > 0) {
+      if (streets.some((s) => hayTokens.has(s))) return r;
+      continue;
+    }
+    let streetHits = 0;
+    for (const s of streets) if (hayTokens.has(s)) streetHits += 1;
+    if (streetHits >= 2) return r;
   }
   return null;
 }
 
+/** Москва (+3, без DST) — все даты для пользователя, не часовой пояс сервера (IMP-34-BE-12) */
+const USER_TIME_ZONE = 'Europe/Moscow';
+
 export async function mytkoSyncOrder(
   cfg: MytkoConfig,
-  order: { city: string | null; address: string | null; createdAt: Date },
+  order: { city: string | null; address: string | null; createdAt: Date; areaLkCode?: string | null },
   areaCodes: string[]
 ): Promise<MytkoOrderSyncResult> {
   const fromIso = new Date(order.createdAt.getTime() - 24 * 3600 * 1000).toISOString();
@@ -708,6 +787,7 @@ export async function mytkoSyncOrder(
           month: '2-digit',
           hour: '2-digit',
           minute: '2-digit',
+          timeZone: USER_TIME_ZONE, // IMP-34-BE-12
         })
       : 'дата неизвестна';
     return {

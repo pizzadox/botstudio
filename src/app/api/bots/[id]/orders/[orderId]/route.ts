@@ -11,6 +11,7 @@ import { composeAddress } from '@/lib/cities'; // IMP-23-BE-06: чистая с�
 import { parseWishDate, moscowNoonUTC } from '@/lib/wish-date'; // IMP-24-BE-12 / IMP-25-06
 import { tryParseMytkoConfig } from '@/lib/mytko'; // hotfix op-map-mytko-secret
 import { checkStatusTransition } from '@/lib/order-status';
+import { b24LeadUrlFor } from './bitrix24/route'; // IMP-34-B24-07
 
 type Params = { params: Promise<{ id: string; orderId: string }> };
 
@@ -73,7 +74,8 @@ export async function GET(req: NextRequest, { params }: Params) {
   ]);
 
   return NextResponse.json({
-    order,
+    // IMP-34-B24-07: ссылка на лид CRM (только если заявка отправлена в Битрикс24)
+    order: { ...order, b24LeadUrl: await b24LeadUrlFor(id, order.b24LeadId) },
     clientOrders,
     messages,
     mytkoEnabled: tryParseMytkoConfig(loaded.bot.mytkoConfig).cfg.enabled, // hotfix op-map-mytko-secret: не падаем на потере APP_SECRET
@@ -293,7 +295,10 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       },
     });
     const { _count, ...flat } = updated;
-    return NextResponse.json({ order: { ...flat, messagesCount: _count.messages }, geo: geoResult });
+    return NextResponse.json({
+      order: { ...flat, messagesCount: _count.messages, b24LeadUrl: await b24LeadUrlFor(id, updated.b24LeadId) },
+      geo: geoResult,
+    });
   } catch (err) {
     console.error('[orders patch]', err);
     return NextResponse.json({ error: 'Не удалось обновить заявку' }, { status: 500 });

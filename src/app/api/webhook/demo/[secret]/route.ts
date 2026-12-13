@@ -3,19 +3,12 @@ import { db } from '@/lib/db';
 import { processInbound } from '@/lib/webhook';
 import { getFlowCached } from '@/lib/flow-cache';
 import { clientIp, rateLimit } from '@/lib/rate-limit';
+import { parseTake } from '@/lib/api-helpers'; // IMP-34-BE-09: единый разбор ?take
 import { inc } from '@/lib/metrics';
 import crypto from 'crypto';
 
 /** Cap для ?take — защита от «выкачаем всю таблицу» */
 const MAX_TAKE = 500;
-
-/** Последние N сообщений диалога (orderBy desc + reverse → хронология в ответе) */
-function parseTake(req: NextRequest, fallback: number): number {
-  const takeParam = Number(req.nextUrl.searchParams.get('take') ?? '');
-  return Number.isFinite(takeParam) && takeParam > 0
-    ? Math.min(Math.floor(takeParam), MAX_TAKE)
-    : fallback;
-}
 
 /** Кнопки последнего блока меню — для кликабельных чипов в виджете */
 function lastMenuButtons(botId: string, botUpdatedAt: Date, botFlow: string, messages: { id: string; role: string; nodeId: string | null }[]) {
@@ -98,7 +91,7 @@ export async function POST(req: NextRequest, { params }: Params) {
       await db.message.findMany({
         where: { conversationId: result.conversationId },
         orderBy: { createdAt: 'desc' },
-        take: parseTake(req, 100),
+        take: parseTake(req.nextUrl.searchParams, 100, MAX_TAKE),
       })
     ).reverse();
 
@@ -129,7 +122,14 @@ export async function GET(req: NextRequest, { params }: Params) {
   const { secret } = await params;
 
   // IMP-BE22-17: polling GET тоже дорогой — не больше 60 опросов с одного ip в минуту
-  if (!rateLimit(`demog:${clientIp(req)}`, 60, 60_000)) {
+  // IMP-34-BE-02: с conversationId лимит по диалогу (120/мин) — виджет с несколькими
+  // вкладками/NAT-ированными клиентами не выбивает общий ip-бакет; без conversationId —
+  // прежний ip-ключ 60/мин
+  const conversationId = req.nextUrl.searchParams.get('conversationId');
+  const gateOk = conversationId
+    ? rateLimit(`demog:${conversationId}`, 120, 60_000)
+    : rateLimit(`demog:${clientIp(req)}`, 60, 60_000);
+  if (!gateOk) {
     inc('rateLimited');
     return noStoreJson({ error: 'Слишком много запросов' }, 429);
   }
@@ -139,7 +139,6 @@ export async function GET(req: NextRequest, { params }: Params) {
     return noStoreJson({ error: 'Канал не найден' }, 404);
   }
 
-  const conversationId = req.nextUrl.searchParams.get('conversationId');
   if (!conversationId) return noStoreJson({ messages: [] });
 
   const conversation = await db.conversation.findFirst({
@@ -168,7 +167,7 @@ export async function GET(req: NextRequest, { params }: Params) {
     await db.message.findMany({
       where,
       orderBy: { createdAt: 'desc' },
-      take: parseTake(req, 100),
+      take: parseTake(req.nextUrl.searchParams, 100, MAX_TAKE),
     })
   ).reverse();
 

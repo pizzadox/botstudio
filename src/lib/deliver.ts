@@ -1,6 +1,8 @@
 import { db } from '@/lib/db';
 import { maxSendMessage, splitTextChunks } from '@/lib/max-api';
 import { inc } from '@/lib/metrics';
+// IMP-34-B24-19: доставка в Битрикс24 через REST-клиент канала
+import { B24_STATUS_BOT, b24SendReplies, parseBitrix24Meta } from '@/lib/bitrix24-rest';
 
 /**
  * Доставка сообщения оператора / системных уведомлений клиенту
@@ -25,6 +27,8 @@ const TELEGRAM_CHUNK_LIMIT = 4000;
 const TELEGRAM_CHUNK_DELAY_MS = 1100;
 /** BE22-10: один повтор при сетевом сбое/5xx — через 1.5 с */
 const RETRY_DELAY_MS = 1500;
+/** BE-34-05: лимит текста WhatsApp Cloud API — 4096 символов, страхуемся до 4000 */
+const WHATSAPP_CHUNK_LIMIT = 4000;
 
 /** chat_id в мессенджерах — число; плейсхолдеры (user:...) не отправляем */
 function isSendableChatId(id: string | null | undefined): id is string {
@@ -179,6 +183,82 @@ async function deliverTextToConversationInner(
     }
     // BE22-13: PII — без содержимого сообщения
     console.log(`[deliver→telegram] чат ${chatId}: ${text.length} симв., чанков ${chunks.length}`);
+    return { delivered: true };
+  }
+
+  // IMP-34-B24-19: Битрикс24 — через REST канала (imbot.v2.Chat.Message.send,
+  // для v1-бота — imbot.message.add). b24SendReplies сам режет текст ≤4000,
+  // вешает клавиатуру на последний чанк и пишет lastStatus при ошибке
+  // (права/бот — стандартные тексты, иначе «Ошибка отправки: …»).
+  if (source === 'bitrix24') {
+    const channel = conversation.channel;
+    if (!channel) return { delivered: false, error: 'no_channel' };
+    const meta = parseBitrix24Meta(channel.meta);
+    if (!meta.botId) {
+      await db.channel.update({ where: { id: channel.id }, data: { lastStatus: B24_STATUS_BOT } }).catch(() => {});
+      return { delivered: false, error: 'bot_not_registered' };
+    }
+    // dialogId Битрикс24: «27» (личный чат) или «chat527» (групповой чат / линия)
+    if (!(chatId && /^(chat)?\d+$/.test(chatId))) return { delivered: false, error: 'no_chat_id' };
+    const ok = await b24SendReplies(channel.id, meta, chatId, [{ text, buttons }]);
+    if (!ok) return { delivered: false, error: 'send_failed' };
+    // PII — в логе только длина текста, без содержимого
+    console.log(`[deliver→bitrix24] диалог ${chatId}: ${text.length} симв.`);
+    return { delivered: true };
+  }
+
+  // BE-34-05: WhatsApp Cloud API (Meta) — сообщения оператора клиенту.
+  // channel.phone — Phone Number ID, channel.token — access token приложения.
+  // 8-секундный таймаут, один повтор при сбое сети/5xx; кнопки не поддерживаются.
+  if (source === 'whatsapp') {
+    const channel = conversation.channel;
+    const token = channel?.token;
+    if (!token) return { delivered: false, error: 'no_channel_token' };
+    if (!isSendableChatId(chatId)) return { delivered: false, error: 'no_chat_id' };
+    const phoneId = channel?.phone?.trim();
+    if (!phoneId) return { delivered: false, error: 'no_phone_id' };
+
+    const sendWhatsApp = async (chunk: string): Promise<{ ok: boolean; status?: number; error?: string }> => {
+      try {
+        const res = await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(phoneId)}/messages`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to: chatId,
+            type: 'text',
+            text: { body: chunk },
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!res.ok) {
+          const err = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+          return {
+            ok: false,
+            status: res.status,
+            error: `WhatsApp HTTP ${res.status}${err?.error?.message ? `: ${err.error.message}` : ''}`,
+          };
+        }
+        return { ok: true, status: res.status };
+      } catch (e) {
+        return { ok: false, status: 0, error: e instanceof Error ? e.message : 'whatsapp error' };
+      }
+    };
+
+    // Лимит текста WhatsApp — 4096 символов; режем с запасом, кнопки игнорируем
+    const chunks = splitTextChunks(text, WHATSAPP_CHUNK_LIMIT);
+    for (const chunk of chunks) {
+      const res = await sendWithRetry(() => sendWhatsApp(chunk));
+      if (!res.ok) {
+        console.error('[deliver→whatsapp]', chatId, res.error);
+        return { delivered: false, error: res.error };
+      }
+    }
+    // PII — в логе только длина текста, без содержимого
+    console.log(`[deliver→whatsapp] чат ${chatId}: ${text.length} симв., чанков ${chunks.length}`);
     return { delivered: true };
   }
 

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { handleMaxUpdate } from '@/lib/max-inbound';
+import { rateLimit } from '@/lib/rate-limit';
+import { isBodyTooLarge, readJsonLimited } from '@/lib/api-helpers';
 import type { MaxUpdate } from '@/lib/max-api';
 
 type Params = { params: Promise<{ secret: string }> };
@@ -25,8 +27,13 @@ export async function POST(req: NextRequest, { params }: Params) {
     return NextResponse.json({ ok: false }, { status: 404 });
   }
 
+  // IMP-34-BE-09: гигиена публичного вебхука — лимит на канал и потолок тела (64 КБ → 413)
+  if (!rateLimit(`wh:${channel.id}`, 120, 60_000)) {
+    return NextResponse.json({ ok: false, error: 'Слишком много запросов' }, { status: 429 });
+  }
+
   try {
-    const body = (await req.json()) as MaxUpdate & {
+    const body = (await readJsonLimited(req)) as MaxUpdate & {
       updates?: MaxUpdate[];
       message?: MaxUpdate['message'];
       callback?: MaxUpdate['callback'];
@@ -47,6 +54,9 @@ export async function POST(req: NextRequest, { params }: Params) {
       await handleMaxUpdate(channel.id, channel.token, upd);
     }
   } catch (err) {
+    if (isBodyTooLarge(err)) {
+      return NextResponse.json({ ok: false, error: 'Слишком большое тело' }, { status: 413 });
+    }
     console.error('[max webhook]', err);
   }
 

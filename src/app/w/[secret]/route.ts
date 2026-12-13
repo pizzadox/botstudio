@@ -95,7 +95,10 @@ const WIDGET_HTML = `<!doctype html>
           '<div class="bs-status"><span class="bs-dot" id="bs-dot" aria-hidden="true"></span><span id="bs-status">онлайн</span></div>' +
         '</div>' +
       '</header>' +
-      '<div class="bs-msgs" id="bs-msgs" aria-live="polite"></div>' +
+      '<div class="bs-msgs" id="bs-msgs"></div>' +
+      // IMP-34-FE-22: aria-live вынесен из #bs-msgs (там озвучивалась вся перестроенная
+      // лента) в скрытый регион — только текст последнего сообщения
+      '<div class="bs-sr" id="bs-live" aria-live="polite"></div>' +
       '<form class="bs-foot" id="bs-form">' +
         '<input class="bs-input" id="bs-input" type="text" placeholder="Сообщение…" aria-label="Сообщение" autocomplete="off" maxlength="2000">' +
         '<button class="bs-send" id="bs-send" type="submit" aria-label="Отправить">' + SEND_SVG + '</button>' +
@@ -105,6 +108,7 @@ const WIDGET_HTML = `<!doctype html>
   var launcher = document.getElementById('bs-launcher');
   var panel = document.getElementById('bs-panel');
   var msgs = document.getElementById('bs-msgs');
+  var live = document.getElementById('bs-live'); // IMP-34-FE-22: aria-live-регион
   var form = document.getElementById('bs-form');
   var input = document.getElementById('bs-input');
   var sendBtn = document.getElementById('bs-send');
@@ -119,6 +123,7 @@ const WIDGET_HTML = `<!doctype html>
   var sending = false;
   var typing = false;
   var noticeText = null;      // системная строка (429 и т.п.)
+  var lastCount = 0;          // IMP-34-FE-20: длина ленты на прошлом render (принудительная прокрутка)
   var cooldown = 0;
   var cdTimer = null;
   var pollTimer = null;
@@ -186,12 +191,29 @@ const WIDGET_HTML = `<!doctype html>
   }
 
   function render() {
+    // IMP-34-FE-20: если пользователь листает ленту вверх, прокрутку вниз не дёргаем;
+    // исключение — новое сообщение посетителя (и первый рендер после загрузки истории):
+    // его всегда показываем
+    var nearBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 80;
+    var forceScroll =
+      messages.length > lastCount &&
+      messages.length > 0 &&
+      messages[messages.length - 1].role === 'user';
+    lastCount = messages.length;
     msgs.textContent = '';
     if (!booted) {
       msgs.appendChild(skeletonRows());
       msgs.scrollTop = msgs.scrollHeight;
       return;
     }
+    // IMP-34-FE-22: озвучиваем только последнее сообщение (+ «Бот печатает»),
+    // а не всю перестроенную ленту целиком
+    var liveText = messages.length ? messages[messages.length - 1].text : '';
+    if (typing) liveText = liveText ? liveText + ' Бот печатает' : 'Бот печатает';
+    // присваиваем только при изменении: render() дергается и вне новых сообщений
+    // (тики кулдауна, disabled у чипов) — повторная запись того же текста заставила
+    // бы скринридер озвучивать последнее сообщение по кругу
+    if (live.textContent !== liveText) live.textContent = liveText;
     if (messages.length === 0) {
       // Приветствие новому посетителю — локальное, в messages не пишется
       msgs.appendChild(bubbleRow('bot', WELCOME));
@@ -224,7 +246,7 @@ const WIDGET_HTML = `<!doctype html>
       }
       msgs.appendChild(wrap);
     }
-    msgs.scrollTop = msgs.scrollHeight;
+    if (nearBottom || forceScroll) msgs.scrollTop = msgs.scrollHeight;
   }
 
   function setStatus(state) {
@@ -307,12 +329,17 @@ const WIDGET_HTML = `<!doctype html>
     input.value = '';
     refreshInput(); // IMP-29-INT: учтёт sending+пустой инпут (было жёсткое disabled=true)
     render();
+    // IMP-34-FE-19: таймаут отправки 20с — зависший запрос не держит sending=true
+    // (и не блокирует повторную отправку) до бесконечности
+    var ctrl = (window.AbortController) ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 20000) : null;
     try {
       // IMP-29-B2: SECRET в POST-URL закодирован (как в poll/boot)
       var res = await fetch('/api/webhook/demo/' + encodeURIComponent(SECRET), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: text, conversationId: convId || undefined, visitorId: visitorId || undefined })
+        body: JSON.stringify({ text: text, conversationId: convId || undefined, visitorId: visitorId || undefined }),
+        signal: ctrl ? ctrl.signal : undefined
       });
       var d = {};
       try { d = await res.json(); } catch (e) { d = {}; }
@@ -339,6 +366,7 @@ const WIDGET_HTML = `<!doctype html>
       messages = messages.filter(function (m) { return m.id !== optimisticId; });
       noticeText = 'Нет связи';
     }
+    if (timer) clearTimeout(timer); // IMP-34-FE-19: таймер таймаута больше не нужен
     sending = false;
     refreshInput(); // IMP-29-INT: вернуть кнопку после завершения отправки
     render();
@@ -354,6 +382,18 @@ const WIDGET_HTML = `<!doctype html>
       render();
       try { input.focus(); } catch (e) {}
     }
+  });
+
+  // IMP-34-FE-21: Escape закрывает панель и возвращает фокус на лаунчер
+  // (зеркало изменений состояния в обработчике клика по лаунчеру)
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape' || !open) return;
+    open = false;
+    panel.classList.remove('bs-open');
+    launcher.setAttribute('aria-expanded', 'false');
+    launcher.setAttribute('aria-label', 'Открыть чат');
+    launcher.innerHTML = CHAT_SVG;
+    launcher.focus();
   });
 
   form.addEventListener('submit', function (e) {

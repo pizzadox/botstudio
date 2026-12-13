@@ -69,11 +69,16 @@ function SheetContent({
           side === "top" &&
             "data-[state=closed]:slide-out-to-top data-[state=open]:slide-in-from-top inset-x-0 top-0 h-auto border-b",
           side === "bottom" &&
-            "data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom inset-x-0 bottom-0 h-auto border-t",
+            // IMP-34-D12: нижний шит — скруглённый верх (мобильный паттерн bottom-sheet)
+            "data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom inset-x-0 bottom-0 h-auto rounded-t-2xl border-t",
           className
         )}
         {...props}
       >
+        {/* IMP-34-D12: drag-handle нижнего шита — визуальный маркер «потяните, чтобы закрыть» */}
+        {side === "bottom" && (
+          <div aria-hidden className="mx-auto mt-2 h-1.5 w-10 shrink-0 rounded-full bg-border" />
+        )}
         {children}
         <SheetPrimitive.Close
           data-slot="sheet-close"

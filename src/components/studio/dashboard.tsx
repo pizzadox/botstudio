@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import {
   Bot,
   Cable,
@@ -59,7 +59,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { useToast } from '@/hooks/use-toast';
+// IMP-34-D07: общее пустое состояние студии (вместо пунктирной Card)
+import { EmptyState } from '@/components/studio/empty-state';
+import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
 // Сетки-константы: скелетоны загрузки обязаны совпадать с реальными сетками контента
@@ -68,7 +70,8 @@ const BOTS_GRID_CLASSES = 'grid gap-4 sm:grid-cols-2 xl:grid-cols-3';
 const STATS_SKELETON_COUNT = 5;
 const BOTS_SKELETON_COUNT = 3;
 
-export default function Dashboard({
+// IMP-34-D04: memo — дашборд не перерисовывается без смены пропсов (app-root рендерится на каждом поллинге уведомлений)
+export default memo(function Dashboard({
   onOpenBot,
   onBotsChanged,
   newOrders = 0,
@@ -81,7 +84,6 @@ export default function Dashboard({
   /** Переход в раздел по клику на обзорную карточку (заявки/инбокс) */
   onOpenView?: (v: ViewKey) => void;
 }) {
-  const { toast } = useToast();
   const [bots, setBots] = useState<BotListItem[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -276,13 +278,15 @@ export default function Dashboard({
                         >
                           <span
                             aria-hidden="true"
-                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-base text-primary"
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
                           >
-                            {t.emoji}
+                            {/* IMP-34-D10: иконка lucide вместо эмодзи (craft-floor: без emoji-иконок) */}
+                            <t.icon className="h-4 w-4" aria-hidden />
                           </span>
                           <span className="min-w-0 space-y-0.5">
                             <span className="block text-sm font-medium">{t.name}</span>
-                            <span className="block line-clamp-2 text-xs text-muted-foreground">
+                            {/* IMP-34-D10: min-h-[2lh] — карточки одной высоты при коротких описаниях */}
+                            <span className="block min-h-[2lh] line-clamp-2 text-xs text-muted-foreground">
                               {t.description}
                             </span>
                           </span>
@@ -309,22 +313,23 @@ export default function Dashboard({
       {loading ? (
         <div className={STATS_GRID_CLASSES} role="status" aria-label="Загрузка статистики">
           {Array.from({ length: STATS_SKELETON_COUNT }).map((_, i) => (
-            <Skeleton key={i} className="h-[72px] rounded-xl" />
+            // IMP-34-D06: скелетон под новую компоновку карточки (иконка + число, метка снизу)
+            <Skeleton key={i} className="h-[96px] rounded-xl" />
           ))}
         </div>
       ) : (
         <div className={STATS_GRID_CLASSES}>
           {statCards.map((s) => (
-            <Card key={s.label} className="p-4">
-              <div className="flex items-center gap-3">
+            // IMP-34-D06: иконка слева, число справа, метка под ними; gap-0 — гасит gap-6
+            // базовой Card, между строками только mt-2 (без truncate — метка переносится)
+            <Card key={s.label} className="gap-0 p-4">
+              <div className="flex items-center justify-between gap-2">
                 <div className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-xl', s.color)}>
                   <s.icon className="h-5 w-5" aria-hidden="true" />
                 </div>
-                <div className="min-w-0">
-                  <div className="text-xl font-bold leading-tight tabular-nums">{s.value}</div>
-                  <div className="truncate text-xs text-muted-foreground">{s.label}</div>
-                </div>
+                <div className="text-2xl font-bold leading-none tabular-nums">{s.value}</div>
               </div>
+              <div className="mt-2 text-xs leading-snug text-muted-foreground">{s.label}</div>
             </Card>
           ))}
         </div>
@@ -382,21 +387,17 @@ export default function Dashboard({
             ))}
           </div>
         ) : bots.length === 0 ? (
-          // IMP-28-FEA: пустое состояние — glass-CTA с пунктиром (border-dashed! пробивает border из glass-утилиты)
-          <Card className="border-dashed!">
-            <CardContent className="flex flex-col items-center gap-3 py-12 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                <Bot className="h-6 w-6" aria-hidden="true" />
-              </div>
-              <div className="font-medium">Пока нет ни одного бота</div>
-              <p className="max-w-sm text-sm text-muted-foreground">
-                Создайте первого бота — и подключите его к Telegram, WhatsApp, MAX или сайту за пару минут.
-              </p>
-              <Button onClick={() => setCreateOpen(true)}>
-                <Plus className="h-4 w-4" /> Создать первого бота
-              </Button>
-            </CardContent>
-          </Card>
+          // IMP-34-D07: пустое состояние — общий EmptyState с CTA (вместо пунктирной Card)
+          <EmptyState
+            icon={Bot}
+            title="Пока нет ни одного бота"
+            hint="Создайте первого бота — и подключите его к Telegram, WhatsApp, MAX, Битрикс24 или сайту за пару минут."
+            className="m-0 sm:m-0"
+          >
+            <Button onClick={() => setCreateOpen(true)}>
+              <Plus className="h-4 w-4" aria-hidden /> Создать первого бота
+            </Button>
+          </EmptyState>
         ) : (
           <div className={BOTS_GRID_CLASSES}>
             {bots.map((bot) => (
@@ -650,4 +651,4 @@ export default function Dashboard({
       </AlertDialog>
     </div>
   );
-}
+});

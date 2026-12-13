@@ -14,6 +14,11 @@ export async function register(): Promise<void> {
   const { startMaxPoller } = await import('./lib/max-poller');
   startMaxPoller();
 
+  // IMP-34-B24-20: фоновый приёмник событий чат-ботов Битрикс24 (fetch-режим,
+  // imbot.v2.Event.get) — та же схема single-process, что и MAX-poller.
+  const { startB24Poller } = await import('./lib/bitrix24-poller');
+  startB24Poller();
+
   // Периодическая чистка протухших сессий — раз в час.
   // (Сессии удаляются лениво при проверке авторизации, но мёртвые сессии
   // «повисают» в БД навсегда, если пользователь больше не заходит.)

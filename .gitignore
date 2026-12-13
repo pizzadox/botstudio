@@ -74,3 +74,9 @@ db/custom.db.empty-bak-*
 
 # Примечание (33-INT): db/snapshots/ СОЗНАТЕЛЬНО гит-трекнуты — durable-бэкапы,
 # переживают вайпы платформы (инциденты 1-4; db-empty-guard восстанавливает users из них).
+
+# IMP-34-SEC (BE-34-01): репозиторий ПУБЛИЧНЫЙ — бэкап APP_SECRET только локально (env-guard его восстановит/перегенерирует)
+db/secrets/app-secret.bak
+
+# IMP-34-B24: маршрут проверки канала (паттерн `test` выше глушил папку)
+!src/app/api/channels/\[id\]/test/

@@ -14,7 +14,7 @@
 // IMP-27-04: кнопка «CSV» — экспорт реестра с фильтрами (raw fetch + blob, тосты
 // X-Truncated 12000 / 429 rate-limit).
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -44,7 +44,9 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useToast } from '@/hooks/use-toast';
+// IMP-34-D01: общее пустое состояние студии (вместо локальной копии)
+import { EmptyState } from '@/components/studio/empty-state';
+import { toast } from '@/hooks/use-toast';
 import { SERVICE_CITIES } from '@/lib/cities';
 
 // IMP-26-09: merge-догрузка по 100 за запрос (API: DEFAULT_TAKE 50, MAX_TAKE 500)
@@ -98,7 +100,7 @@ function fmtCoords(lat: number, lng: number): string {
 function CoordsCell({ area }: { area: AreaItem }) {
   if (area.lat == null || area.lng == null) {
     return (
-      <Badge variant="outline" className="h-5 px-1.5 text-[10px] text-muted-foreground">
+      <Badge variant="outline" className="h-5 px-1.5 text-[11px] text-muted-foreground">
         нет координат
       </Badge>
     );
@@ -193,33 +195,6 @@ function SortableTh({
         <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
       </button>
     </th>
-  );
-}
-
-/** Пустое состояние (иконка + заголовок + пояснение) */
-function EmptyState({
-  icon: Icon,
-  title,
-  hint,
-  children,
-}: {
-  icon: typeof MapPinned;
-  title: string;
-  hint: string;
-  children?: React.ReactNode;
-}) {
-  return (
-    // IMP-28-FEC: EmptyState — glass-CTA (симметрично inbox-view), кнопка-CTA внутри на стекле
-    <div className="glass m-3 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-2xl p-8 text-center sm:m-4">
-      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20 dark:ring-primary/30">
-        <Icon className="h-6 w-6" aria-hidden />
-      </div>
-      <div className="max-w-[320px]">
-        <p className="text-sm font-medium text-foreground">{title}</p>
-        <p className="mt-1 text-sm text-muted-foreground">{hint}</p>
-      </div>
-      {children}
-    </div>
   );
 }
 
@@ -367,14 +342,14 @@ function AreasCards({
   );
 }
 
-export default function AreasView({
+// IMP-34-D04: memo — раздел не перерисовывается без смены пропсов (app-root перерисовывается на каждом поллинге уведомлений)
+export default memo(function AreasView({
   botId,
   onBack,
 }: {
   botId: string;
   onBack: () => void;
 }) {
-  const { toast } = useToast();
   const [query, setQuery] = useState('');
   const [appliedQ, setAppliedQ] = useState('');
   const [city, setCity] = useState(ALL_CITIES);
@@ -595,12 +570,13 @@ export default function AreasView({
         <Button
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0 sm:h-9 sm:w-9"
+          className="h-11 w-11 sm:h-9 sm:w-9 shrink-0"
           onClick={onBack}
           aria-label="Назад"
         >
           <ChevronLeft className="h-4 w-4" />
         </Button>
+        {/* IMP-34-D01: блок заголовка — иконка внутри h1, подзаголовок под ним */}
         <div className="min-w-0 flex-1">
           <h1 className="flex items-center gap-2 text-lg font-bold tracking-tight sm:text-2xl">
             <MapPinned className="h-5 w-5 shrink-0 text-primary sm:h-6 sm:w-6" aria-hidden />
@@ -615,7 +591,7 @@ export default function AreasView({
             {/* IMP-27-04: экспорт CSV реестра — перед «Обновить», уважает фильтры q/city */}
             <Button
               variant="outline"
-              className="min-h-11 shrink-0 sm:min-h-9"
+              className="h-11 shrink-0 sm:h-9"
               onClick={() => void exportAreasCsv()}
               disabled={exporting || syncing}
               aria-label="Экспорт реестра КП в CSV"
@@ -630,7 +606,7 @@ export default function AreasView({
             {/* MIN-2 (27-REV): симметрия с кнопкой CSV — во время экспорта синк недоступен */}
             <Button
               variant="outline"
-              className="min-h-11 shrink-0 sm:min-h-9"
+              className="h-11 shrink-0 sm:h-9"
               onClick={() => void syncAreas()}
               disabled={exporting || syncing}
             >
@@ -655,7 +631,7 @@ export default function AreasView({
             <Skeleton className="h-6 w-28" />
           </div>
         ) : meta != null ? (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground sm:text-[13px]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground sm:text-sm">
             <span>
               Площадок в реестре:{' '}
               <span className="font-semibold text-foreground tabular-nums">{meta.areasCount}</span>
@@ -665,9 +641,10 @@ export default function AreasView({
                 Обновлён: {fmtDateTime(meta.areasSyncedAt)}
               </span>
             ) : (
+              // IMP-34-D03: amber-tint по общему паттерну бейджей, 11px
               <Badge
                 variant="outline"
-                className="h-5 border-amber-200 bg-amber-50 px-1.5 text-[10px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300"
+                className="h-5 border-amber-500/30 bg-amber-500/10 px-1.5 text-[11px] text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
               >
                 Реестр не загружен
               </Badge>
@@ -857,4 +834,4 @@ export default function AreasView({
       )}
     </div>
   );
-}
+});

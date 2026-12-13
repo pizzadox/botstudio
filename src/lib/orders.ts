@@ -80,6 +80,17 @@ async function nextNumber(botId: string): Promise<number> {
 
 const GEO_TTL_FAIL = 60 * 1000; // неудача — минута (можно повторить)
 const GEO_CACHE_CAP = 500; // LRU: вытесняем самые старые ключи вместо полного clear()
+/** IMP-34-BE-11: потолок ожидания геокодинга при создании заявки (мс) */
+const GEO_WAIT_MS = 3000;
+
+/** IMP-34-BE-11: «таймаут» для Promise.race — резолвится null через ms */
+function geoTimeout(ms: number): Promise<null> {
+  return new Promise((resolve) => {
+    const t = setTimeout(() => resolve(null), ms);
+    // таймер не должен удерживать процесс (IMP-BE21-25)
+    if (typeof t.unref === 'function') t.unref();
+  });
+}
 
 type GeoHit = { lat: number; lng: number; display?: string } | null;
 
@@ -120,9 +131,13 @@ function cacheGeo(key: string, p: Promise<GeoHit>): Promise<GeoHit> {
 // ─── Очередь Nominatim ≤ 1 запрос/сек (требование политики сервиса) ──────────
 let lastNominatimAt = 0;
 async function nominatimThrottle(): Promise<void> {
-  const wait = lastNominatimAt + 1100 - Date.now();
+  // IMP-34-BE-11: слот резервируем ДО await — параллельные вызовы получают
+  // разные слоты (раньше все читали одно и то же lastNominatimAt и уходили
+  // в Nominatim одновременно, нарушая лимит 1 req/s)
+  const slot = Math.max(Date.now(), lastNominatimAt + 1100);
+  lastNominatimAt = slot;
+  const wait = slot - Date.now();
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  lastNominatimAt = Date.now();
 }
 
 async function nominatimSearch(
@@ -453,13 +468,16 @@ export async function createOrder(input: CreateOrderInput) {
   let needsGeoRetry = false;
   if (lat == null && lng == null && fullAddress) {
     try {
-      const geo = await geocodeAddress(fullAddress);
+      // IMP-34-BE-11: создание заявки не ждёт Nominatim дольше 3 с (очередь троттлинга
+      // плюс до трёх проходов поиска давали до ~15 с) — по таймауту заявка создаётся
+      // без точки, геокодинг уходит в отложенный ретрай (geocodeRetryLater)
+      const geo = await Promise.race([geocodeAddress(fullAddress), geoTimeout(GEO_WAIT_MS)]);
       if (geo) {
         lat = geo.lat;
         lng = geo.lng;
         geoSource = 'geocode';
       } else {
-        needsGeoRetry = true; // «не найдено» — попробуем позже
+        needsGeoRetry = true; // «не найдено» или таймаут — попробуем позже
       }
     } catch {
       needsGeoRetry = true; // сбой сети/таймаут — попробуем позже

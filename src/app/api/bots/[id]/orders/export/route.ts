@@ -49,6 +49,27 @@ function csvDate(d: Date | null | undefined): string {
   return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
 }
 
+/** IMP-34-BE-12: Европа/Москва без перехода на летнее время — постоянный сдвиг UTC+3 */
+const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * IMP-34-BE-12: «YYYY-MM-DD» → 00:00 этого дня по Москве (Date.UTC полуночь минус 3 ч).
+ * Не дата-без-времени или несуществующая дата → null (вызывающий парсит как ISO).
+ */
+function mskDayStart(param: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(param.trim());
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const utcMidnight = Date.UTC(y, mo - 1, d);
+  const check = new Date(utcMidnight);
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) {
+    return null; // 30 февраля и т.п. — не «день», отдаём на разбор new Date()
+  }
+  return new Date(utcMidnight - MSK_OFFSET_MS);
+}
+
 /** CSV-выгрузка заявок бота. GET ?status=&from=&to= → text/csv (UTF-8 + BOM для Excel). */
 // IMP-29-B2: обёртка try/catch — сбой БД/выгрузки отдаёт JSON 500 вместо plain-text
 export async function GET(req: NextRequest, ctx: Params) {
@@ -112,9 +133,13 @@ async function ordersExport(req: NextRequest, { params }: Params) {
   else if (crewIdParam) where.crewId = crewIdParam;
 
   const createdAt: { gte?: Date; lt?: Date } = {};
+  // IMP-34-BE-12: дата без времени (YYYY-MM-DD) — границы СУТОК по Москве (UTC+3),
+  // а не UTC: «с 8-го по 8-е» раньше означало 03:00–03:00 МСК и теряло первые
+  // три часа дня. Значения с временем (ISO) парсятся как есть.
   const fromParam = sp.get('from');
   if (fromParam) {
-    const d = new Date(fromParam);
+    const dayFrom = mskDayStart(fromParam);
+    const d = dayFrom ?? new Date(fromParam);
     if (Number.isNaN(d.getTime())) {
       return NextResponse.json({ error: 'Некорректная дата from' }, { status: 400 });
     }
@@ -122,13 +147,17 @@ async function ordersExport(req: NextRequest, { params }: Params) {
   }
   const toParam = sp.get('to');
   if (toParam) {
-    const d = new Date(toParam);
-    if (Number.isNaN(d.getTime())) {
-      return NextResponse.json({ error: 'Некорректная дата to' }, { status: 400 });
+    const dayTo = mskDayStart(toParam);
+    if (dayTo) {
+      // конец дня = 00:00 МСК следующих суток (lt, исключительно)
+      createdAt.lt = new Date(dayTo.getTime() + 24 * 60 * 60 * 1000);
+    } else {
+      const d = new Date(toParam);
+      if (Number.isNaN(d.getTime())) {
+        return NextResponse.json({ error: 'Некорректная дата to' }, { status: 400 });
+      }
+      createdAt.lt = d;
     }
-    // Дата без времени (YYYY-MM-DD) — включаем весь день
-    if (/^\d{4}-\d{2}-\d{2}$/.test(toParam.trim())) d.setUTCHours(24, 0, 0, 0);
-    createdAt.lt = d;
   }
   if (createdAt.gte || createdAt.lt) where.createdAt = createdAt;
 

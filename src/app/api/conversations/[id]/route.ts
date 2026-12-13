@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { getSessionUser } from '@/lib/auth';
+import { parseTake } from '@/lib/api-helpers'; // IMP-34-BE-09: единый разбор ?take
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -38,9 +39,7 @@ async function conversationGet(req: NextRequest, { params }: Params) {
   // индексу (conversationId, createdAt) DESC, затем разворачиваем — в ответе
   // сообщения по-прежнему идут в хронологическом порядке, но это САМЫЕ СВЕЖИЕ N,
   // а не самые старые, как было при asc+take.
-  const takeParam = Number(req.nextUrl.searchParams.get('take') ?? '');
-  const take =
-    Number.isFinite(takeParam) && takeParam > 0 ? Math.min(Math.floor(takeParam), MAX_TAKE) : 200;
+  const take = parseTake(req.nextUrl.searchParams, 200, MAX_TAKE);
 
   const [messages] = await Promise.all([
     db.message
@@ -51,10 +50,12 @@ async function conversationGet(req: NextRequest, { params }: Params) {
       })
       .then((rows) => rows.reverse()),
     // Оператор открыл диалог — помечаем прочитанным (для счётчика «новые»);
-    // не зависит от выборки сообщений — выполняем параллельно
+    // не зависит от выборки сообщений — выполняем параллельно.
+    // IMP-34-BE-10: updatedAt фиксируем прежним — @updatedAt не должен поднимать
+    // диалог в списке инбокса просто из-за открытия (прочтение — не активность)
     db.conversation.update({
       where: { id: conversation.id },
-      data: { operatorReadAt: new Date() },
+      data: { operatorReadAt: new Date(), updatedAt: conversation.updatedAt },
     }),
   ]);
 

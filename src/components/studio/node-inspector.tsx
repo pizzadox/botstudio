@@ -27,6 +27,8 @@ function randomId() {
 // IMP-FE21-20: лимит и счётчик длины текстовых полей блоков
 const MAX_TEXT_LEN = 4000;
 
+// IMP-34-D14: типографический пол — подсказки инспектора переведены с 11px на text-xs (12px);
+// 11px остаётся только у счётчиков (tabular-nums) — это данные, не текст.
 function CharCounter({ length }: { length: number }) {
   const nearLimit = length > MAX_TEXT_LEN * 0.9;
   return (
@@ -88,7 +90,9 @@ export default function NodeInspector({
 
   return (
     // IMP-28-FEB: корень инспектора прозрачный (стекло даёт обёртка-колонка/Sheet)
-    <div className="flex h-full flex-col">
+    // IMP-34-D12: flex-1 вместо h-full — в нижнем шите над инспектором лежит drag-handle,
+    // h-full переполнял бы шит; десктопная обёртка — flex-колонка на всю высоту
+    <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-2 border-b p-3">
         <div
           className={cn(
@@ -105,10 +109,10 @@ export default function NodeInspector({
           <div className="truncate text-sm font-semibold">{d.label || meta.title}</div>
           <div className="text-xs text-muted-foreground">Настройки блока</div>
         </div>
+        {/* IMP-34-D17: размер icon-кнопки задаёт примитив buttonVariants */}
         <Button
           variant="ghost"
           size="icon"
-          className="h-11 w-11 sm:h-8 sm:w-8"
           onClick={onClose}
           aria-label="Закрыть"
           aria-keyshortcuts="Escape"
@@ -301,7 +305,7 @@ export default function NodeInspector({
                       <Label htmlFor="insp-auto-crew" className="text-sm">
                         Экипаж автоматически
                       </Label>
-                      <p className="text-[11px] text-muted-foreground">
+                      <p className="text-xs text-muted-foreground">
                         Назначить экипаж по городу заявки (если найден)
                       </p>
                     </div>
@@ -316,7 +320,7 @@ export default function NodeInspector({
                       }
                     />
                   </div>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     Перед показом сообщения бот создаст заявку с номером — он подставится в {'{{order.number}}'}. Заявка появится в разделе «Заявки» на карте.
                   </p>
                 </div>
@@ -372,7 +376,7 @@ export default function NodeInspector({
                         <SelectItem value="other">📋 Другое</SelectItem>
                       </SelectContent>
                     </Select>
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-xs text-muted-foreground">
                       Если задана переменная типа — значение из неё важнее фиксированного.
                     </p>
                   </div>
@@ -453,7 +457,7 @@ export default function NodeInspector({
                       />
                     </div>
                   </div>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     Бот зарегистрирует жалобу — номер подставится в {'{{complaint.number}}'} и появится в разделе «Обращения». Без переменной описания берётся текст этого сообщения.
                   </p>
                 </div>
@@ -472,7 +476,7 @@ export default function NodeInspector({
                 value={d.variable ?? ''}
                 onChange={(e) => onChange({ variable: e.target.value.replace(/\s/g, '_') })}
               />
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 Ответ пользователя будет доступен как {'{{'}
                 {d.variable || 'имя'}
                 {'}}'} в следующих блоках.
@@ -494,7 +498,7 @@ export default function NodeInspector({
                     <SelectItem value="address">📍 Адрес (есть на карте)</SelectItem>
                   </SelectContent>
                 </Select>
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   При ошибке бот переспросит. Пользователь может написать «пропустить».
                 </p>
               </div>
@@ -553,7 +557,7 @@ export default function NodeInspector({
                 >
                   <Plus className="h-4 w-4" /> Добавить кнопку
                 </Button>
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   Каждая кнопка — отдельная точка соединения снизу блока: тяните связь к следующему шагу.
                 </p>
                 {/* IMP-28-FEB: вложенная группа переменной выбора — стекло */}
@@ -569,7 +573,7 @@ export default function NodeInspector({
                     value={d.saveSelection ?? ''}
                     onChange={(e) => onChange({ saveSelection: e.target.value.replace(/\s/g, '_') })}
                   />
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     Текст нажатой кнопки попадёт в переменную — удобно для заявки (объём контейнера).
                   </p>
                 </div>
@@ -644,7 +648,7 @@ export default function NodeInspector({
                   }
                 />
               </div>
-              <div className="rounded-lg border bg-muted/40 p-2.5 text-[11px] leading-relaxed text-muted-foreground">
+              <div className="rounded-lg border bg-muted/40 p-2.5 text-xs leading-relaxed text-muted-foreground">
                 Зеленая точка снизу — ветка «Да» (условие выполнено), красная — «Нет».
               </div>
             </div>
@@ -671,7 +675,7 @@ export default function NodeInspector({
                   value={d.knowledge ?? ''}
                   onChange={(e) => onChange({ knowledge: e.target.value })}
                 />
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   ИИ будет отвечать на вопросы, опираясь на этот текст.
                 </p>
               </div>
@@ -680,7 +684,7 @@ export default function NodeInspector({
                   <Label htmlFor="insp-memory" className="text-sm">
                     Память диалога
                   </Label>
-                  <p className="text-[11px] text-muted-foreground">Учитывать историю переписки</p>
+                  <p className="text-xs text-muted-foreground">Учитывать историю переписки</p>
                 </div>
                 <Switch
                   id="insp-memory"
@@ -693,7 +697,7 @@ export default function NodeInspector({
                   <Label htmlFor="insp-bot-kb" className="text-sm">
                     База знаний ассистента
                   </Label>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     Дополнить ответ записями из раздела «ИИ-ассистент»
                   </p>
                 </div>
@@ -749,13 +753,13 @@ export default function NodeInspector({
                     onChange={(e) => onChange({ body: e.target.value })}
                   />
                   {(d.body ?? '').trim().length > 0 && !isLikelyJson((d.body ?? '').trim()) && (
-                    <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                    <p className="text-xs text-amber-600 dark:text-amber-400">
                       Некорректный JSON — будет сохранён как есть
                     </p>
                   )}
                 </div>
               )}
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 Статус ответа сохранится в переменную {'{{__http_status}}'}.
               </p>
             </>
@@ -781,7 +785,7 @@ export default function NodeInspector({
                   if (next !== (d.seconds ?? 1)) onChange({ seconds: next });
                 }}
               />
-              <p id="insp-sec-hint" className="text-[11px] text-muted-foreground">
+              <p id="insp-sec-hint" className="text-xs text-muted-foreground">
                 От 0 до 3 секунд — целое число.
               </p>
             </div>
