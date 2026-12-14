@@ -1,6 +1,18 @@
 import { db } from '@/lib/db';
-import { runEngine, askAssistant, isMainMenuCommand } from '@/lib/flow-engine';
+import { runEngine, askAssistant } from '@/lib/flow-engine';
 import type { AiAssistantConfig } from '@/lib/flow-engine';
+// Команды бота (/start, /menu, /help, /reset, /orders, /operator) — общий слой
+// всех каналов; матчеры и справка в bot-commands
+import {
+  botHelpText,
+  isFreeChatCommand,
+  isHelpCommand,
+  isMainMenuCommand,
+  isOperatorCommand,
+  isOrdersCommand,
+  isResetCommand,
+  isStartCommand,
+} from '@/lib/bot-commands';
 import { loadAssistantConfig } from '@/lib/ai-assistant';
 import { getFlowCached } from '@/lib/flow-cache';
 import { parseIntakeConfig } from '@/lib/intake';
@@ -85,16 +97,6 @@ const TECH_ERROR_TEXT = 'Техническая ошибка, попробуйт
 
 /** Максимальное число рядов inline-клавиатуры MAX */
 const MAX_KEYBOARD_ROWS = 8;
-
-function isMyOrdersCommand(text: string): boolean {
-  return /^(📦\s*)?мои заявки[.!]?\s*$/i.test(text.trim());
-}
-function isCallOperatorCommand(text: string): boolean {
-  return /^(🎧\s*)?позвать оператора[.!]?\s*$/i.test(text.trim());
-}
-function isFreeChatCommand(text: string): boolean {
-  return /^(💬\s*)?(свободный чат|просто чат|обычный чат)[.!]?\s*$/i.test(text.trim());
-}
 
 function dropVar(vars: Record<string, string>, key: string): void {
   if (key in vars) delete vars[key];
@@ -579,6 +581,55 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
 
     const pushBot = (text: string) => messages.push({ text, buttons: [] });
 
+    // ─── /reset: полный сброс диалога — единственная команда, работающая ──
+    // и в режиме оператора: пользователь явно просит бота вернуться. Данные
+    // клиента из карточки диалога очищаются и собираются заново (prefill —
+    // только с сайта, старый телефон из диалога не подставляем), история
+    // и переменные обнуляются — intake (если включен) спросит всё с нуля,
+    // начиная с приветствия.
+    if (isResetCommand(msg.text.trim())) {
+      const st: EngineState = {
+        currentNodeId: null,
+        waiting: 'none',
+        vars: {},
+        history: [],
+      };
+      try {
+        await db.conversation
+          .update({
+            where: { id: conv.id },
+            data: { clientPhone: null, clientEmail: null, needsOperator: false },
+          })
+          .catch(() => {});
+        const result = await runEngine(flow, '/reset', st, await getAssistant(), {
+          botId: channel.botId,
+          conversationId: conv.id,
+          externalUserId: conv.externalUserId,
+          intake: parseIntakeConfig(channel.bot.intakeConfig),
+          prefill: {
+            phone: msg.prefillPhone || undefined,
+            name: msg.prefillName || undefined,
+            email: msg.prefillEmail || undefined,
+          },
+        });
+        for (const m of result.messages)
+          messages.push({ text: m.text, buttons: m.buttons, nodeId: m.nodeId });
+        needsOperator = result.needsOperator;
+        if (!needsOperator) appendPersistentButtons(messages);
+        await persistBotMessages();
+        return finish(result.state);
+      } catch (err) {
+        inc('inboundErrors');
+        console.error('[webhook] ошибка движка (/reset)', {
+          botId: channel.botId,
+          conversationId: conv.id,
+        }, err);
+        pushBot(TECH_ERROR_TEXT);
+        await persistBotMessages();
+        return finish(st);
+      }
+    }
+
     // ─── Диалог передан оператору: бот молчит ────────────────────────────────
     if (needsOperator) {
       return finish(baseState());
@@ -586,8 +637,18 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
 
     const text = msg.text.trim();
 
+    // ─── /help: справка по командам (в любом режиме, состояние не меняется) ──
+    if (isHelpCommand(text)) {
+      const st = baseState();
+      pushBot(botHelpText());
+      withButtons(messages, [BTN_MY_ORDERS, BTN_CALL_OPERATOR, BTN_MAIN_MENU]);
+      await persistBotMessages();
+      return finish(st);
+    }
+
     // ─── Постоянные команды навигации (в любом режиме) ───────────────────────
-    if (isMainMenuCommand(text)) {
+    // «🏠 Главное меню», /menu и /start — сценарий с начала (приветствие → меню)
+    if (isMainMenuCommand(text) || isStartCommand(text)) {
       const st = baseState();
       dropVar(st.vars, '__mode');
       dropVar(st.vars, '__orderId');
@@ -625,7 +686,7 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
       }
     }
 
-    if (isMyOrdersCommand(text)) {
+    if (isOrdersCommand(text)) {
       const st = baseState();
       st.vars['__mode'] = 'orders';
       dropVar(st.vars, '__orderId');
@@ -670,7 +731,7 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
       return finish(st);
     }
 
-    if (isCallOperatorCommand(text)) {
+    if (isOperatorCommand(text)) {
       const st = baseState();
       st.vars['__operator'] = 'true';
       dropVar(st.vars, '__mode');

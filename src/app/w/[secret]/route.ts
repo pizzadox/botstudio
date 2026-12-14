@@ -49,6 +49,13 @@ const WIDGET_HTML = `<!doctype html>
   .bs-chip { border:1px solid #d2e7db; background:#fff; color:#0e241a; border-radius:9999px; min-height:44px; padding:8px 14px; font-size:13px; cursor:pointer; font-family:inherit; } /* IMP-28-FED: чипы — зелёный бордер/текст */
   .bs-chip:hover { background:#e9f4ee; } /* IMP-28-FED: hover — зеленоватый */
   .bs-chip:disabled { opacity:.5; cursor:default; }
+  .bs-cmds { flex:none; max-height:228px; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:6px 8px; border-top:1px solid #e6f2ec; background:#fff; display:flex; flex-direction:column; gap:2px; }
+  .bs-cmds[hidden] { display:none; }
+  .bs-cmd { display:flex; align-items:baseline; gap:8px; border:0; background:transparent; text-align:left; padding:8px 10px; border-radius:10px; cursor:pointer; font-family:inherit; min-height:44px; }
+  .bs-cmd:hover, .bs-cmd:focus-visible { background:#e9f4ee; outline:none; }
+  .bs-cmd:focus-visible { outline:2px solid #059669; outline-offset:-2px; }
+  .bs-cmd b { font-size:13px; font-weight:600; color:#0e241a; flex:none; }
+  .bs-cmd span { font-size:12px; color:#5b7a6a; }
   .bs-foot { flex:none; display:flex; gap:8px; padding:10px; padding-bottom:calc(10px + env(safe-area-inset-bottom, 0px)); border-top:1px solid #e6f2ec; background:#fff; } /* IMP-28-FED: бордер футера тонирован */
   .bs-input { flex:1; min-width:0; border:1px solid #d2e7db; border-radius:12px; padding:10px 12px; font-size:16px; font-family:inherit; outline:none; color:#0e241a; background:#fff; } /* IMP-28-FED: инпут — зелёный бордер/текст */ /* IMP-29-B2: 16px — iOS не зумит поле при фокусе (<16px вызывает автозум) */
   .bs-input:focus { border-color:#059669; } /* IMP-28-FED: фокус — фирменный зелёный */
@@ -99,6 +106,7 @@ const WIDGET_HTML = `<!doctype html>
       // IMP-34-FE-22: aria-live вынесен из #bs-msgs (там озвучивалась вся перестроенная
       // лента) в скрытый регион — только текст последнего сообщения
       '<div class="bs-sr" id="bs-live" aria-live="polite"></div>' +
+      '<div class="bs-cmds" id="bs-cmds" role="listbox" aria-label="Подсказки команд" hidden></div>' +
       '<form class="bs-foot" id="bs-form">' +
         '<input class="bs-input" id="bs-input" type="text" placeholder="Сообщение…" aria-label="Сообщение" autocomplete="off" maxlength="2000">' +
         '<button class="bs-send" id="bs-send" type="submit" aria-label="Отправить">' + SEND_SVG + '</button>' +
@@ -114,6 +122,17 @@ const WIDGET_HTML = `<!doctype html>
   var sendBtn = document.getElementById('bs-send');
   var statusText = document.getElementById('bs-status');
   var statusDot = document.getElementById('bs-dot');
+  var cmdsEl = document.getElementById('bs-cmds');
+
+  // Команды бота: подсказки при вводе «/». Полный список — в /help.
+  var COMMANDS = [
+    { c: '/start', t: 'начать заново — приветствие и меню' },
+    { c: '/menu', t: 'главное меню' },
+    { c: '/help', t: 'что умеет бот' },
+    { c: '/orders', t: 'мои заявки' },
+    { c: '/operator', t: 'позвать живого оператора' },
+    { c: '/reset', t: 'сбросить диалог и начать заново' }
+  ];
 
   var messages = [];          // {id, role, text, buttons?}
   var convId = null;
@@ -304,7 +323,52 @@ const WIDGET_HTML = `<!doctype html>
     sendBtn.disabled = cooldown > 0 || sending || !(input.value || '').trim();
     input.placeholder = cooldown > 0 ? 'Подождите ' + cooldown + 'с…' : 'Сообщение…';
   }
-  input.addEventListener('input', refreshInput);
+  input.addEventListener('input', function () {
+    refreshInput();
+    renderCmds();
+  });
+
+  /** Подсказки команд: показываются, когда ввод начинается с «/» */
+  function renderCmds() {
+    if (!cmdsEl) return;
+    var v = (input.value || '').trim().toLowerCase();
+    var list;
+    if (v.indexOf('/') !== 0) {
+      list = [];
+    } else {
+      list = COMMANDS.filter(function (k) { return k.c.indexOf(v) === 0; });
+    }
+    if (!list.length) {
+      cmdsEl.hidden = true;
+      cmdsEl.textContent = '';
+      return;
+    }
+    cmdsEl.textContent = '';
+    for (var i = 0; i < list.length; i++) {
+      (function (k) {
+        var b = el('button', 'bs-cmd');
+        b.type = 'button';
+        b.setAttribute('role', 'option');
+        b.setAttribute('aria-label', k.c + ' — ' + k.t);
+        b.appendChild(el('b', null, k.c));
+        b.appendChild(el('span', null, k.t));
+        b.addEventListener('click', function () {
+          hideCmds();
+          input.value = '';
+          refreshInput();
+          send(k.c);
+        });
+        cmdsEl.appendChild(b);
+      })(list[i]);
+    }
+    cmdsEl.hidden = false;
+  }
+
+  function hideCmds() {
+    if (!cmdsEl) return;
+    cmdsEl.hidden = true;
+    cmdsEl.textContent = '';
+  }
 
   function startCooldown(sec) {
     cooldown = sec;
@@ -358,6 +422,7 @@ const WIDGET_HTML = `<!doctype html>
 
   async function send(text) {
     if (!text || sending || cooldown > 0) return;
+    hideCmds();
     sending = true;
     typing = true;
     noticeText = null;
@@ -467,9 +532,14 @@ const WIDGET_HTML = `<!doctype html>
   });
 
   // IMP-34-FE-21: Escape закрывает панель и возвращает фокус на лаунчер
-  // (зеркало изменений состояния в обработчике клика по лаунчеру)
+  // (зеркало изменений состояния в обработчике клика по лаунчеру);
+  // сначала закрываются подсказки команд, если открыты
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape' || !open) return;
+    if (cmdsEl && !cmdsEl.hidden) {
+      hideCmds();
+      return;
+    }
     open = false;
     panel.classList.remove('bs-open');
     launcher.setAttribute('aria-expanded', 'false');

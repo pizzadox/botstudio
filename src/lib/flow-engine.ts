@@ -27,6 +27,18 @@ import type {
   Flow,
   FlowNode,
 } from '@/lib/flow-types';
+// Команды бота (/start, /menu, /help, /reset …) — общий слой всех каналов;
+// матчеры и справка живут в bot-commands, движок использует их для
+// перехвата команд до сценария и в точках возобновления
+import {
+  botHelpText,
+  isHelpCommand,
+  isMainMenuCommand,
+  isResetCommand,
+  isStartCommand,
+} from '@/lib/bot-commands';
+
+export { isMainMenuCommand } from '@/lib/bot-commands';
 
 const MAX_STEPS = 30;
 const MEMORY_TAIL = 12;
@@ -69,11 +81,6 @@ export interface EngineContext {
     name?: string;
     email?: string;
   };
-}
-
-/** Кнопка/команда возврата в главное меню — доступна пользователю всегда */
-export function isMainMenuCommand(text: string): boolean {
-  return /^(🏠\s*)?в главное меню[.!]?\s*$|^(🏠\s*)?главное меню[.!]?\s*$/i.test(text.trim());
 }
 
 /** «Пропустить» — принять ответ без проверки валидации */
@@ -297,14 +304,6 @@ export function findMainMenu(flow: Flow): FlowNode | null {
   return flow.nodes.find((n) => n.type === 'buttons') ?? null;
 }
 
-/**
- * Команда старта сценария (/start, «старт», «начать») — детерминированный вход
- * в сценарий, минуя ИИ-ассистента (мессенджеры шлют /start при первом открытии бота).
- */
-function isStartCommand(text: string): boolean {
-  return /^\/(start|старт|начать)$|^(старт|начать)\s*$/i.test(text.trim());
-}
-
 function evalCondition(
   cond: FlowNode['data']['condition'],
   vars: Record<string, string>
@@ -461,6 +460,30 @@ export async function runEngine(
     : emptyState();
 
   const messages: EngineMessage[] = [];
+
+  // ─── Команды /reset и /help: перехватываются ДО intake и сценария ────────
+  // /reset — полный сброс диалога: чистые переменные/история/позиция. Дальше
+  // движок продолжает как при первом входе: intake (если включен) спросит
+  // данные заново, начиная с приветствия; сценарий стартует с начала.
+  // Реплика команды в историю памяти не пишется — это не ответ пользователя.
+  if (input && isResetCommand(input)) {
+    state.vars = {};
+    state.history = [];
+    state.waiting = 'none';
+    state.currentNodeId = null;
+    // дальше — как первый вход: input=null, ниже lastInput станет ''
+    input = null;
+  }
+
+  // /help — справка по командам. Состояние не трогаем: пользователь смотрит
+  // подсказку и продолжает с того же места (вопрос/меню остаются активными).
+  if (input && isHelpCommand(input)) {
+    const helpText = botHelpText();
+    messages.push({ text: helpText, nodeId: '__help' });
+    state.history.push({ role: 'bot', text: helpText });
+    return { messages, state, needsOperator: state.vars['__operator'] === 'true' };
+  }
+
   let needsOperator = state.vars['__operator'] === 'true';
   let lastInput = input ?? '';
   let current: FlowNode | null = null;
@@ -642,11 +665,23 @@ export async function runEngine(
       if (allSteps.length === 0) {
         state.vars['__intake_done'] = '1';
       } else {
-        // все данные уже известны (prefill/CRM) — завершаем intake сразу,
-        // без вопросов: благодарность + основной сценарий
+        // Все данные уже известны (prefill с сайта / опознание в CRM) —
+        // завершаем intake сразу, без вопросов. Приветствие при этом
+        // показываем ОБЯЗАТЕЛЬНО: вход в бота всегда начинается с
+        // приветствия, затем благодарность и основной сценарий
+        // (раньше эта ветка начинала диалог сразу с «Данные сохранены»).
+        const greeting = intakeText(intake, 'greeting').trim();
+        if (greeting) {
+          messages.push({ text: greeting, nodeId: '__intake' });
+          state.history.push({ role: 'bot', text: greeting });
+        }
         await completeIntake();
       }
     } else {
+      // ФИКС-INTAKE-IDX: __intake_idx — индекс в ПОЛНОМ списке шагов allSteps.
+      // Раньше индекс хранился по фильтрованному списку steps, который сжимается
+      // по мере заполнения (имя отвечено → steps сместился) — ответ на телефон
+      // попадал в валидатор почты (off-by-one).
       let idx = Number(state.vars['__intake_idx'] ?? '-1');
       if (!Number.isFinite(idx)) idx = -1;
       // переспрашивание при неверном формате
@@ -657,10 +692,10 @@ export async function runEngine(
         state.currentNodeId = '__intake';
         return { messages, state, needsOperator };
       };
-      // вопрос следующего шага
-      const askStep = (i: number): EngineResult => {
-        state.vars['__intake_idx'] = String(i);
-        const prompt = intakeText(intake, steps[i]!);
+      // вопрос шага (по имени — устойчиво к сжатию фильтрованного списка)
+      const askStep = (step: 'name' | 'phone' | 'email'): EngineResult => {
+        state.vars['__intake_idx'] = String(allSteps.indexOf(step));
+        const prompt = intakeText(intake, step);
         messages.push({ text: prompt, nodeId: '__intake' });
         state.history.push({ role: 'bot', text: prompt });
         state.waiting = 'input';
@@ -681,11 +716,29 @@ export async function runEngine(
           messages.push({ text: greeting, nodeId: '__intake' });
           state.history.push({ role: 'bot', text: greeting });
         }
-        return askStep(0);
+        return askStep(steps[0]!);
       }
 
-      const step = steps[idx]!;
+      // Текущий шаг: если указатель ссылается на уже заполненный шаг (данные
+      // подтянулись из CRM, пока ждали ответа) — двигаемся к первому
+      // незаполненному после него; в этой ветке steps непуст, поэтому
+      // fallback на первый незаполненный всегда валиден
+      const step: 'name' | 'phone' | 'email' =
+        allSteps[idx] && !filled(allSteps[idx]!)
+          ? allSteps[idx]!
+          : (steps.find((s) => allSteps.indexOf(s) > idx) ?? steps[0]!);
       const raw = (input ?? '').trim();
+      // /start или «Главное меню» во время опроса — команда не сохраняется
+      // как ответ: начинаем intake заново, с приветствия и первого вопроса
+      if (isStartCommand(raw) || isMainMenuCommand(raw)) {
+        state.history.push({ role: 'user', text: raw });
+        const greeting = intakeText(intake, 'greeting').trim();
+        if (greeting) {
+          messages.push({ text: greeting, nodeId: '__intake' });
+          state.history.push({ role: 'bot', text: greeting });
+        }
+        return askStep(steps[0]!);
+      }
       const optional = step === 'email' || (step === 'phone' && !intake.requirePhone);
 
       if (!(optional && isSkipWord(raw))) {
@@ -726,12 +779,12 @@ export async function runEngine(
       }
 
       state.history.push({ role: 'user', text: raw });
-      // следующий шаг (почта уже подтянута из CRM — пропускаем вопрос)
-      let next = idx + 1;
-      if (step === 'phone' && state.vars['client.email'] && steps[next] === 'email') next++;
+      // следующий шаг — первый незаполненный ПОСЛЕ текущего (почта,
+      // подтянутая из CRM, пропускается автоматически)
+      const nextStep = steps.find((s) => allSteps.indexOf(s) > allSteps.indexOf(step));
 
-      if (next < steps.length) {
-        return askStep(next);
+      if (nextStep) {
+        return askStep(nextStep);
       }
 
       // последний шаг отвечен — завершение intake (общий путь completeIntake)
@@ -743,8 +796,9 @@ export async function runEngine(
   if (input && state.waiting !== 'none' && state.currentNodeId) {
     const node = findNode(flow, state.currentNodeId);
     if (node?.type === 'question') {
-      // Постоянная кнопка «🏠 Главное меню» — работает и вместо ответа на вопрос
-      if (isMainMenuCommand(input)) {
+      // Команды «🏠 Главное меню» и /start работают и вместо ответа на вопрос —
+      // сценарий начинается заново (intake-гейт, если включен, сработает выше)
+      if (isMainMenuCommand(input) || isStartCommand(input)) {
         state.history.push({ role: 'user', text: input });
         state.waiting = 'none';
         lastInput = '';
