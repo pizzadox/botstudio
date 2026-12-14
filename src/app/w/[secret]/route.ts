@@ -127,6 +127,7 @@ const WIDGET_HTML = `<!doctype html>
   var cooldown = 0;
   var cdTimer = null;
   var pollTimer = null;
+  var startTried = false;     // приветствие-старт запрашивается один раз за загрузку страницы
 
   function lsGet(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { window.localStorage.setItem(k, v); } catch (e) {} }
@@ -372,6 +373,50 @@ const WIDGET_HTML = `<!doctype html>
     render();
   }
 
+  /**
+   * Приветствие от бота сразу при открытии чата: системный триггер старта
+   * (POST { start: true }) — движок прогоняет '/start' без реплики пользователя,
+   * бот сам пишет приветствие и intake-вопросы. Идемпотентно на сервере:
+   * диалог с историей повторное приветствие не получает.
+   */
+  async function startChat() {
+    if (sending) return;
+    startTried = true;
+    sending = true;
+    typing = true;
+    noticeText = null;
+    render();
+    try {
+      var res = await fetch('/api/webhook/demo/' + encodeURIComponent(SECRET), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ start: true, conversationId: convId || undefined, visitorId: visitorId || undefined })
+      });
+      var d = {};
+      try { d = await res.json(); } catch (e) { d = {}; }
+      typing = false;
+      if (res.ok) {
+        convId = (d && d.conversationId) || convId;
+        if (convId) lsSet(LS_CONV, convId);
+        messages = (d && d.messages) || [];
+        setStatus('published');
+      } else if (res.status === 409 && d && d.error && /публик|publish/i.test(d.error)) {
+        // бот не опубликован — остаёмся на локальном приветствии без шума
+        setStatus('unpublished');
+      }
+    } catch (e) {
+      typing = false;
+    }
+    sending = false;
+    refreshInput();
+    render();
+  }
+
+  /** Первый показ панели без истории — бот здоровается сразу */
+  function maybeStartChat() {
+    if (booted && !startTried && messages.length === 0) startChat();
+  }
+
   launcher.addEventListener('click', function () {
     open = !open;
     panel.classList.toggle('bs-open', open);
@@ -381,6 +426,7 @@ const WIDGET_HTML = `<!doctype html>
     if (open) {
       render();
       try { input.focus(); } catch (e) {}
+      maybeStartChat();
     }
   });
 
@@ -416,6 +462,8 @@ const WIDGET_HTML = `<!doctype html>
     }
     booted = true;
     render();
+    // панель успели открыть до завершения boot — приветствие всё равно уйдёт
+    maybeStartChat();
     startPolling();
   })();
 })();

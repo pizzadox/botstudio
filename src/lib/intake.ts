@@ -12,6 +12,8 @@
  */
 
 export interface IntakeTexts {
+  /** Приветствие перед первым вопросом (структура опроса: приветствие → имя → телефон → почта) */
+  greeting?: string;
   /** Вопрос имени */
   name?: string;
   /** Вопрос телефона */
@@ -36,6 +38,8 @@ export interface IntakeConfig {
 }
 
 export const DEFAULT_INTAKE_TEXTS: Required<IntakeTexts> = {
+  greeting:
+    'Здравствуйте! 👋 Рады видеть вас. Чтобы быстрее помочь, зададим пару вопросов.',
   name: 'Как к вам можно обращаться? Напишите, пожалуйста, имя и фамилию.',
   phone: 'Спасибо! Напишите номер телефона — по нему мы найдём вас в базе.',
   email: 'Укажите электронную почту для ответов (или напишите «пропустить»).',
@@ -64,6 +68,7 @@ export function parseIntakeConfig(raw: string | null | undefined): IntakeConfig 
       requirePhone: parsed.requirePhone !== false,
       createContact: parsed.createContact !== false,
       texts: {
+        greeting: typeof parsed.texts?.greeting === 'string' ? parsed.texts.greeting : undefined,
         name: typeof parsed.texts?.name === 'string' ? parsed.texts.name : undefined,
         phone: typeof parsed.texts?.phone === 'string' ? parsed.texts.phone : undefined,
         email: typeof parsed.texts?.email === 'string' ? parsed.texts.email : undefined,

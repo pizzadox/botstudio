@@ -5,6 +5,7 @@ import { getSessionUser } from '@/lib/auth';
 import { runEngine } from '@/lib/flow-engine';
 import { loadAssistantConfig } from '@/lib/ai-assistant';
 import { getFlowCached } from '@/lib/flow-cache';
+import { parseIntakeConfig } from '@/lib/intake';
 import { withLock } from '@/lib/api-helpers';
 import type { EngineState, Flow } from '@/lib/flow-types';
 
@@ -79,14 +80,18 @@ export async function POST(req: NextRequest, { params }: Params) {
     // IMP-34-BE-16: вся ветка (чтение state → движок → запись state) — под мьютексом диалога
     if (conversationId) {
       return await withLock(simLocks, conversationId, () =>
-        simulateInConversation(bot.id, bot.aiConfig, flow, conversationId, input)
+        simulateInConversation(bot.id, bot.aiConfig, bot.intakeConfig, flow, conversationId, input)
       );
     }
 
     // ── Обычный stateless-режим симулятора ──
     const assistant = await loadAssistantConfig(bot.id, bot.aiConfig);
-    // ctx с botId: узел «Создать заявку» работает и в тест-чате
-    const result = await runEngine(flow, input, state, assistant, { botId: bot.id });
+    // ctx с botId: узел «Создать заявку» работает и в тест-чате; intake —
+    // тест-чат тоже начинается с приветствия и вопросов первичного сбора данных
+    const result = await runEngine(flow, input, state, assistant, {
+      botId: bot.id,
+      intake: parseIntakeConfig(bot.intakeConfig),
+    });
 
     if (result.needsOperator) {
       // Материализуем диалог: оператор должен увидеть его в инбоксе
@@ -132,6 +137,7 @@ export async function POST(req: NextRequest, { params }: Params) {
 async function simulateInConversation(
   botId: string,
   aiConfig: string | null,
+  intakeRaw: string | null,
   flow: Flow,
   conversationId: string,
   input: string | null
@@ -169,10 +175,12 @@ async function simulateInConversation(
   }
 
   const assistant = await loadAssistantConfig(botId, aiConfig);
+  const intakeCfg = parseIntakeConfig(intakeRaw);
   const result = await runEngine(flow, input, convState, assistant, {
     botId,
     conversationId: conversation.id,
     externalUserId: conversation.externalUserId,
+    intake: intakeCfg,
   });
 
   const messages: SimulateMessage[] = [];

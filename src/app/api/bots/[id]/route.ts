@@ -147,6 +147,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
         requirePhone: ic?.requirePhone !== false,
         createContact: ic?.createContact !== false,
         texts: {
+          greeting: typeof texts.greeting === 'string' ? texts.greeting.slice(0, 300) : undefined,
           name: typeof texts.name === 'string' ? texts.name.slice(0, 300) : undefined,
           phone: typeof texts.phone === 'string' ? texts.phone.slice(0, 300) : undefined,
           email: typeof texts.email === 'string' ? texts.email.slice(0, 300) : undefined,

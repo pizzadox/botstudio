@@ -772,17 +772,70 @@ function DemoChat({ secret }: { secret: string }) {
 
   // Восстановить диалог посетителя (как реальный виджет сайта).
   // IMP-FE21-23: через api() — проверяется res.ok, ошибки не глотаются молча
+
+  // Приветствие от бота сразу при открытии демо-чата: системный триггер старта
+  // (POST { start: true }) — движок прогоняет '/start' без реплики пользователя:
+  // первыми в ленту приходят приветствие + intake-вопросы. Один раз на маунт.
+  const startTriedRef = useRef(false);
+  const startChat = useCallback(
+    async () => {
+      if (startTriedRef.current) return;
+      startTriedRef.current = true;
+      setSending(true);
+      setTyping(true);
+      setNotice(null);
+      try {
+        const d = await api<{
+          conversationId: string;
+          messages: { id: string; role: string; text: string; buttons?: { id: string; text: string }[] }[];
+        }>(`/api/webhook/demo/${secret}`, {
+          method: 'POST',
+          body: JSON.stringify({ start: true, conversationId: convRef.current, visitorId: visitorRef.current || undefined }),
+        });
+        convRef.current = d.conversationId;
+        try {
+          window.localStorage.setItem(storageKey, d.conversationId);
+        } catch {
+          /* ignore */
+        }
+        setMessages(d.messages);
+        setPubState('published');
+      } catch (e) {
+        const status = (e as { status?: number }).status;
+        const msg = e instanceof Error ? e.message : '';
+        if (status === 409 && /публик|publish/i.test(msg)) {
+          setPubState('unpublished');
+        } else if (status === 429) {
+          setNotice(msg || 'Слишком часто, подождите минуту');
+          setCooldown(60);
+        } else {
+          // временный сбой — попробуем снова при следующем маунте
+          startTriedRef.current = false;
+        }
+      } finally {
+        setTyping(false);
+        setSending(false);
+      }
+    },
+    [secret, storageKey]
+  );
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
         const saved = window.localStorage.getItem(storageKey);
-        if (!saved) return;
-        convRef.current = saved;
-        const d = await api<{
-          messages?: { id: string; role: string; text: string; buttons?: { id: string; text: string }[] }[];
-        }>(`/api/webhook/demo/${secret}?conversationId=${saved}`);
-        if (!cancelled && d.messages?.length) setMessages(d.messages);
+        if (saved) {
+          convRef.current = saved;
+          const d = await api<{
+            messages?: { id: string; role: string; text: string; buttons?: { id: string; text: string }[] }[];
+          }>(`/api/webhook/demo/${secret}?conversationId=${saved}`);
+          if (!cancelled && d.messages?.length) setMessages(d.messages);
+          else if (!cancelled) await startChat(); // история пуста — бот здоровается сам
+        } else {
+          // диалога ещё нет — бот здоровается сразу при открытии демо-чата
+          if (!cancelled) await startChat();
+        }
       } catch {
         /* диалог не восстановился — начнётся новый при отправке */
       } finally {
@@ -792,7 +845,7 @@ function DemoChat({ secret }: { secret: string }) {
     return () => {
       cancelled = true;
     };
-  }, [secret, storageKey]);
+  }, [secret, storageKey, startChat]);
 
   // IMP-FE22-14: рост списка сообщений (ответ поллингом или POST) гасит «печатает»
   const prevCountRef = useRef(0);

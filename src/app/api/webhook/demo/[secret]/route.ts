@@ -40,6 +40,8 @@ function noStoreJson(body: unknown, status = 200) {
 /**
  * Публичный API демо-чата (веб-виджет для сайта).
  * POST { text, conversationId? } → { conversationId, messages }
+ * POST { start: true } → приветствие бота сразу при открытии чата (без реплики
+ *   пользователя; движок прогоняет '/start' — приветствие + intake-вопросы)
  * GET  ?conversationId=X        → { messages }  (polling новых сообщений, включая ответы оператора)
  */
 export async function POST(req: NextRequest, { params }: Params) {
@@ -56,8 +58,10 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   try {
     const body = await req.json();
+    // Системный триггер старта: виджет открыли — бот здоровается сам
+    const isStart = body.start === true;
     const text = String(body.text ?? '').trim().slice(0, 2000);
-    if (!text) return NextResponse.json({ error: 'Пустое сообщение' }, { status: 400 });
+    if (!text && !isStart) return NextResponse.json({ error: 'Пустое сообщение' }, { status: 400 });
 
     const conversationId = body.conversationId ? String(body.conversationId) : undefined;
 
@@ -75,8 +79,9 @@ export async function POST(req: NextRequest, { params }: Params) {
       conversationId,
       externalId: conversationId ?? externalUserId ?? crypto.randomBytes(12).toString('hex'),
       externalUserId,
-      text,
+      text: isStart ? '/start' : text,
       contact: 'Гость сайта',
+      trigger: isStart,
     });
 
     if (!result.ok) {

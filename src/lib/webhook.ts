@@ -27,6 +27,13 @@ export interface InboundMessage {
    * к новому ответу бота (защита от дублей).
    */
   externalKey?: string;
+  /**
+   * Системный триггер старта (виджет открыли). Сообщение пользователя НЕ
+   * сохраняется, движок запускается с '/start': бот сразу отвечает —
+   * приветствие + intake-вопросы. Идемпотентно: диалог с историей
+   * повторное приветствие не получает.
+   */
+  trigger?: boolean;
 }
 
 export interface OutboundMessage {
@@ -317,6 +324,24 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
     if (!conv) return { ok: false, error: 'conversation_not_found' };
     conversation = conv;
 
+    // ─── Системный триггер старта: приветствие сразу при открытии чата ────────
+    // Идемпотентность: диалог, где уже есть сообщения (пользователь уже общался
+    // или приветствие уже отправлено), повторно не приветствуем — просто
+    // возвращаем текущее состояние, виджет получит свою историю.
+    if (msg.trigger) {
+      const started = await db.message.count({ where: { conversationId: conv.id } });
+      if (started > 0 || conv.needsOperator) {
+        return {
+          ok: true,
+          replies: [],
+          messages: [],
+          conversationId: conv.id,
+          chatId: conv.externalId ?? undefined,
+          needsOperator: conv.needsOperator,
+        };
+      }
+    }
+
     let state: EngineState | null = null;
     try {
       state = conv.state ? (JSON.parse(conv.state) as EngineState) : null;
@@ -331,15 +356,18 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
     const orderMessageId = mode === 'order' ? (vars['__orderId'] ?? null) : null;
 
     try {
-      await db.message.create({
-        data: {
-          conversationId: conv.id,
-          role: 'user',
-          text: msg.text,
-          externalKey: msg.externalKey ?? null,
-          orderId: orderMessageId,
-        },
-      });
+      // Триггер старта — реплики пользователя нет, в ленту ничего не пишем
+      if (!msg.trigger) {
+        await db.message.create({
+          data: {
+            conversationId: conv.id,
+            role: 'user',
+            text: msg.text,
+            externalKey: msg.externalKey ?? null,
+            orderId: orderMessageId,
+          },
+        });
+      }
     } catch (e) {
       // Нарушение уникальности (conversationId + externalKey) — это дубликат,
       // мессенджер прислал то же сообщение повторно. Отвечать не нужно.
@@ -747,7 +775,10 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
 
     // ─── Обычный режим: выполнение сценария ──────────────────────────────────
     try {
-      const result = await runEngine(flow, msg.text, state, await getAssistant(), {
+      // Триггер старта прогоняет сценарий с '/start' — детерминированный вход:
+      // приветствие (intake или первый узел сценария) без реплики пользователя
+      const engineInput = msg.trigger ? '/start' : msg.text;
+      const result = await runEngine(flow, engineInput, state, await getAssistant(), {
         botId: channel.botId,
         conversationId: conv.id,
         externalUserId: conv.externalUserId,

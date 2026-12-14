@@ -332,7 +332,7 @@ interface IntakeForm {
   requirePhone: boolean;
   askEmail: boolean;
   createContact: boolean;
-  texts: { name: string; phone: string; email: string; thanks: string };
+  texts: { greeting: string; name: string; phone: string; email: string; thanks: string };
 }
 
 /** Safe-парс Bot.intakeConfig → форма (parseIntakeConfig сам ловит битый JSON) */
@@ -346,6 +346,7 @@ function intakeFormFromConfig(raw: string | null | undefined): IntakeForm {
     askEmail: cfg.askEmail,
     createContact: cfg.createContact,
     texts: {
+      greeting: cfg.texts.greeting ?? '',
       name: cfg.texts.name ?? '',
       phone: cfg.texts.phone ?? '',
       email: cfg.texts.email ?? '',
@@ -413,6 +414,7 @@ function IntakeCard({ bot, onSaved }: { bot: B24IntakeBot; onSaved?: (intakeConf
       askEmail: form.askEmail,
       createContact: form.createContact,
       texts: {
+        greeting: form.texts.greeting.trim() || undefined,
         name: form.texts.name.trim() || undefined,
         phone: form.texts.phone.trim() || undefined,
         email: form.texts.email.trim() || undefined,
@@ -510,6 +512,20 @@ function IntakeCard({ bot, onSaved }: { bot: B24IntakeBot; onSaved?: (intakeConf
             </CollapsibleTrigger>
             <CollapsibleContent className="border-t p-3">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="intake-text-greeting" className="text-xs font-medium text-muted-foreground">
+                    Приветствие (первое сообщение бота)
+                  </Label>
+                  <Textarea
+                    id="intake-text-greeting"
+                    rows={2}
+                    maxLength={300}
+                    value={form.texts.greeting}
+                    onChange={(e) => patchText('greeting')(e.target.value)}
+                    placeholder={DEFAULT_INTAKE_TEXTS.greeting}
+                    className="text-sm"
+                  />
+                </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="intake-text-name" className="text-xs font-medium text-muted-foreground">
                     Вопрос имени

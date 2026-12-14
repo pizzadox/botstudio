@@ -640,8 +640,18 @@ export async function runEngine(
       };
 
       if (idx === -1) {
-        // старт intake — первый вопрос; текущее сообщение пользователя — приветствие
-        state.history.push({ role: 'user', text: input ?? '' });
+        // старт intake — СНАЧАЛА приветствие, затем первый вопрос (структура
+        // опроса: приветствие → имя → телефон → почта). Служебный триггер
+        // ('/start' при автовключении чата) и пустой ввод в историю памяти
+        // не пишем — это не реплика пользователя.
+        if (input && !isStartCommand(input)) {
+          state.history.push({ role: 'user', text: input });
+        }
+        const greeting = intakeText(intake, 'greeting').trim();
+        if (greeting) {
+          messages.push({ text: greeting, nodeId: '__intake' });
+          state.history.push({ role: 'bot', text: greeting });
+        }
         return askStep(0);
       }
 
