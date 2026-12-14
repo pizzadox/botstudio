@@ -3,7 +3,8 @@ import { db } from '@/lib/db';
 // IMP-24-BE-04: geocodeAddress/geocodeOrderAddress — геокодинг адреса жалобы;
 // IMP-24-BE-02: parseWishDate — разбор желаемой даты подачи машины
 import { createOrder, geocodeAddress, geocodeOrderAddress, geocodeVerify } from '@/lib/orders';
-import { b24CreateTask, b24FindContactByPhone, findIntegrationForBot, resolveEmployee } from '@/lib/bitrix24-tasks';
+import { b24CreateTask, b24FindContactByPhone, b24UpsertContact, findIntegrationForBot, resolveEmployee } from '@/lib/bitrix24-tasks';
+import { intakeSteps, intakeText, isValidEmail, type IntakeConfig } from '@/lib/intake';
 import { parseWishDate } from '@/lib/wish-date';
 import { inc } from '@/lib/metrics';
 // IMP-30-01: дефолтный сценарий нового бота собирается фабрикой шаблонов
@@ -45,6 +46,8 @@ export interface EngineContext {
   botId?: string;
   conversationId?: string;
   externalUserId?: string | null;
+  /** Настройки intake (сбор данных клиента при первом обращении) */
+  intake?: IntakeConfig;
 }
 
 /** Кнопка/команда возврата в главное меню — доступна пользователю всегда */
@@ -605,6 +608,145 @@ export async function runEngine(
     }
   };
 
+  // ─── Intake: сбор данных клиента при первом обращении ───────────────────────
+  // До основного сценария спрашиваем имя/телефон/почту. Телефон сверяется с CRM
+  // Bitrix24 (совпадение → данные подтягиваются из контакта), при отсутствии —
+  // контакт создаётся. Диалог связывается с контактом CRM (Conversation.b24ContactId).
+  if (ctx?.intake?.enabled && state.vars['__intake_done'] !== '1') {
+    const intake = ctx.intake;
+    const steps = intakeSteps(intake);
+    if (steps.length === 0) {
+      state.vars['__intake_done'] = '1';
+    } else {
+      let idx = Number(state.vars['__intake_idx'] ?? '-1');
+      if (!Number.isFinite(idx)) idx = -1;
+      // переспрашивание при неверном формате
+      const reask = (text: string): EngineResult => {
+        messages.push({ text, nodeId: '__intake' });
+        state.history.push({ role: 'bot', text });
+        state.waiting = 'input';
+        state.currentNodeId = '__intake';
+        return { messages, state, needsOperator };
+      };
+      // вопрос следующего шага
+      const askStep = (i: number): EngineResult => {
+        state.vars['__intake_idx'] = String(i);
+        const prompt = intakeText(intake, steps[i]!);
+        messages.push({ text: prompt, nodeId: '__intake' });
+        state.history.push({ role: 'bot', text: prompt });
+        state.waiting = 'input';
+        state.currentNodeId = '__intake';
+        return { messages, state, needsOperator };
+      };
+
+      if (idx === -1) {
+        // старт intake — первый вопрос; текущее сообщение пользователя — приветствие
+        state.history.push({ role: 'user', text: input ?? '' });
+        return askStep(0);
+      }
+
+      const step = steps[idx]!;
+      const raw = (input ?? '').trim();
+      const optional = step === 'email' || (step === 'phone' && !intake.requirePhone);
+
+      if (!(optional && isSkipWord(raw))) {
+        if (step === 'name') {
+          if (raw.length < 2 || raw.length > 100) {
+            return reask('Напишите имя и фамилию (от 2 символов), чтобы мы знали, как к вам обращаться.');
+          }
+          state.vars['client.name'] = raw;
+        } else if (step === 'phone') {
+          if (!isValidPhone(raw)) {
+            return reask(
+              'Телефон выглядит некорректно 🙏 Введите номер в формате +7 900 123-45-67 (10–11 цифр) или напишите «пропустить».'
+            );
+          }
+          state.vars['client.phone'] = raw;
+          // сверка с CRM Bitrix24: совпадение → подтягиваем данные контакта
+          const integration = ctx.botId ? await findIntegrationForBot(ctx.botId) : null;
+          if (integration) {
+            try {
+              const contact = await b24FindContactByPhone(integration, raw);
+              if (contact) {
+                state.vars['b24.contact_name'] = contact.name;
+                state.vars['b24.company'] = contact.companyName ?? '';
+                state.vars['b24.contact_id'] = String(contact.contactId);
+                if (contact.name) state.vars['client.name'] = contact.name;
+                if (contact.emails[0]) state.vars['client.email'] = contact.emails[0];
+              }
+            } catch (err) {
+              console.error('[flow-engine] intake CRM lookup error:', err);
+            }
+          }
+        } else if (step === 'email') {
+          if (!isValidEmail(raw)) {
+            return reask('Почта выглядит некорректно. Пример: name@company.ru — или напишите «пропустить».');
+          }
+          state.vars['client.email'] = raw;
+        }
+      }
+
+      state.history.push({ role: 'user', text: raw });
+      // следующий шаг (почта уже подтянута из CRM — пропускаем вопрос)
+      let next = idx + 1;
+      if (step === 'phone' && state.vars['client.email'] && steps[next] === 'email') next++;
+
+      if (next < steps.length) {
+        return askStep(next);
+      }
+
+      // завершение intake: контакт B24 + запись данных в диалог
+      state.vars['__intake_done'] = '1';
+      if (intake.createContact && ctx.botId) {
+        try {
+          const integration = await findIntegrationForBot(ctx.botId);
+          if (integration) {
+            const up = await b24UpsertContact(integration, {
+              name: state.vars['client.name'] || null,
+              phone: state.vars['client.phone'] || null,
+              email: state.vars['client.email'] || null,
+              existingId: state.vars['b24.contact_id'] ? Number(state.vars['b24.contact_id']) : null,
+            });
+            if (up.ok && up.contactId) state.vars['b24.contact_id'] = String(up.contactId);
+          }
+        } catch (err) {
+          console.error('[flow-engine] intake contact upsert error:', err);
+        }
+      }
+      if (ctx.conversationId) {
+        try {
+          await db.conversation.update({
+            where: { id: ctx.conversationId },
+            data: {
+              ...(state.vars['client.name']
+                ? { contact: state.vars['client.name'].slice(0, 200) }
+                : {}),
+              clientPhone: state.vars['client.phone'] || null,
+              clientEmail: state.vars['client.email'] || null,
+              b24ContactId: state.vars['b24.contact_id']
+                ? Number(state.vars['b24.contact_id'])
+                : null,
+              intakeAt: new Date(),
+            },
+          });
+        } catch {
+          // запись диалога не критична для сценария
+        }
+      }
+      const thanks = intakeText(intake, 'thanks');
+      messages.push({ text: thanks, nodeId: '__intake' });
+      state.history.push({ role: 'bot', text: thanks });
+      // ответ потреблён — запускаем основной сценарий с начала
+      lastInput = '';
+      state.waiting = 'none';
+      state.currentNodeId = null;
+      current = findStart(flow);
+      if (current && current.type === 'start') {
+        current = nextNode(flow, current.id);
+      }
+    }
+  }
+
   // 1. Возобновление: если движок ждал ввода/кнопки
   if (input && state.waiting !== 'none' && state.currentNodeId) {
     const node = findNode(flow, state.currentNodeId);
@@ -772,10 +914,11 @@ export async function runEngine(
         // IMP-24-BE-03: диалог загружается ОДИН раз на узел — контакт нужен
         // и заявке (fallback clientName), и жалобе (contact для связи)
         const conversation =
-          (node.data.createOrder || node.data.createComplaint) && ctx?.conversationId
+          (node.data.createOrder || node.data.createComplaint || node.data.createTask) &&
+          ctx?.conversationId
             ? await db.conversation.findUnique({
                 where: { id: ctx.conversationId },
-                select: { contact: true },
+                select: { contact: true, clientPhone: true, clientEmail: true, b24ContactId: true },
               })
             : null;
         // IMP-25-13: контакт диалога может быть плейсхолдером («Гость сайта» —
@@ -824,7 +967,8 @@ export async function runEngine(
               externalUserId: ctx.externalUserId ?? null,
               type: cfg.type ?? 'waste',
               clientName: nameFromVar || effectiveContact || null,
-              phone: pick(cfg.phoneVar) || null,
+              // телефон из переменной; пусто — телефон клиента из intake
+              phone: pick(cfg.phoneVar) || conversation?.clientPhone || null,
               city: pick(cfg.cityVar) || null,
               address: pick(cfg.addressVar) || null,
               size: pick(cfg.sizeVar) || null,
@@ -958,8 +1102,9 @@ export async function runEngine(
               responsibleName: employee.name,
               priority: ct.priority ?? 2,
               deadlineDays: ct.deadlineDays,
+              // данные клиента: из переменных узла, иначе — из intake диалога
               clientName: ct.clientNameVar ? pick(ct.clientNameVar) || effectiveContact : effectiveContact,
-              clientPhone: ct.clientPhoneVar ? pick(ct.clientPhoneVar) : null,
+              clientPhone: ct.clientPhoneVar ? pick(ct.clientPhoneVar) : (conversation?.clientPhone ?? null),
               contextLine: ctx.conversationId
                 ? `Диалог в студии: /inbox?conversation=${ctx.conversationId}`
                 : null,

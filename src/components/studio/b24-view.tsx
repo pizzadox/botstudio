@@ -8,6 +8,8 @@
 //     с закреплением (PUT /api/b24/employees) — pinned первыми, бейдж «В конструкторе»;
 //  c) «Задачи»: задачи, созданные блоками сценария (GET /api/b24/tasks) — таблица
 //     на md+, карточки на мобиле, статус-бейдж по statusLabel, ссылка на портал.
+// 5-a: d) «Сбор данных клиента» (intake) — per-bot настройка (Bot.intakeConfig):
+//     свитчи сбора + тексты бота, сохранение PUT /api/bots/:id по кнопке.
 // Данные — api() + useState/useEffect (как channels-view / areas-view).
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -16,6 +18,7 @@ import {
   Building2,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ExternalLink,
   Link2Off,
@@ -24,9 +27,11 @@ import {
   Plug,
   RefreshCw,
   Star,
+  UserRound,
   Users,
 } from 'lucide-react';
 import { api } from '@/lib/client-api';
+import { DEFAULT_INTAKE_TEXTS, parseIntakeConfig } from '@/lib/intake';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -39,9 +44,12 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { EmptyState } from './empty-state';
@@ -306,9 +314,290 @@ function StatusBadgeForTask({ task }: { task: B24Task }) {
   );
 }
 
+// ─── 5-a: Сбор данных клиента (intake, per-bot) ─────────────────────────────────
+
+/** Выбранный бот для карточки intake (из app-root — как lightBot/editorBot) */
+export interface B24IntakeBot {
+  id: string;
+  name: string;
+  /** JSON IntakeConfig (null/undefined — не настроен, берём дефолты) */
+  intakeConfig?: string | null;
+}
+
+/** Локальная форма до нажатия «Сохранить» (автосохранения нет) */
+interface IntakeForm {
+  enabled: boolean;
+  askName: boolean;
+  askPhone: boolean;
+  requirePhone: boolean;
+  askEmail: boolean;
+  createContact: boolean;
+  texts: { name: string; phone: string; email: string; thanks: string };
+}
+
+/** Safe-парс Bot.intakeConfig → форма (parseIntakeConfig сам ловит битый JSON) */
+function intakeFormFromConfig(raw: string | null | undefined): IntakeForm {
+  const cfg = parseIntakeConfig(raw);
+  return {
+    enabled: cfg.enabled,
+    askName: cfg.askName,
+    askPhone: cfg.askPhone,
+    requirePhone: cfg.requirePhone,
+    askEmail: cfg.askEmail,
+    createContact: cfg.createContact,
+    texts: {
+      name: cfg.texts.name ?? '',
+      phone: cfg.texts.phone ?? '',
+      email: cfg.texts.email ?? '',
+      thanks: cfg.texts.thanks ?? '',
+    },
+  };
+}
+
+/** Строка-переключатель карточки intake (bordered-ряд: тач ≥44px на мобиле) */
+function IntakeToggleRow({
+  id,
+  label,
+  hint,
+  checked,
+  disabled,
+  onCheckedChange,
+}: {
+  id: string;
+  label: string;
+  hint?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onCheckedChange: (v: boolean) => void;
+}) {
+  return (
+    <div className={cn('flex items-center justify-between gap-3 rounded-lg border p-3', disabled && 'opacity-60')}>
+      <div className="min-w-0">
+        <Label htmlFor={id} className="text-sm">
+          {label}
+        </Label>
+        {hint && <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>}
+      </div>
+      <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />
+    </div>
+  );
+}
+
+/** Карточка «Сбор данных клиента»: свитчи + collapsible-тексты + «Сохранить» (PUT) */
+function IntakeCard({ bot, onSaved }: { bot: B24IntakeBot; onSaved?: (intakeConfig: string) => void }) {
+  const [form, setForm] = useState<IntakeForm>(() => intakeFormFromConfig(bot.intakeConfig));
+  const [saving, setSaving] = useState(false);
+  const [textsOpen, setTextsOpen] = useState(false);
+  // Синхронный guard от двойного submit (паттерн channels-view IMP-FE-34-16)
+  const busyRef = useRef(false);
+
+  // Смена бота или обновление конфига (после сохранения) → перечитываем форму
+  useEffect(() => {
+    setForm(intakeFormFromConfig(bot.intakeConfig));
+  }, [bot.id, bot.intakeConfig]);
+
+  const patch = (p: Partial<IntakeForm>) => setForm((f) => ({ ...f, ...p }));
+  const patchText = (key: keyof IntakeForm['texts']) => (v: string) =>
+    setForm((f) => ({ ...f, texts: { ...f.texts, [key]: v } }));
+
+  /** PUT /api/bots/:id { intakeConfig } — сервер нормализует и отвечает эхом конфига */
+  const save = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setSaving(true);
+    const payload = {
+      enabled: form.enabled,
+      askName: form.askName,
+      askPhone: form.askPhone,
+      requirePhone: form.requirePhone,
+      askEmail: form.askEmail,
+      createContact: form.createContact,
+      texts: {
+        name: form.texts.name.trim() || undefined,
+        phone: form.texts.phone.trim() || undefined,
+        email: form.texts.email.trim() || undefined,
+        thanks: form.texts.thanks.trim() || undefined,
+      },
+    };
+    try {
+      const d = await api<{ bot: { intakeConfig?: string | null } }>(`/api/bots/${bot.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ intakeConfig: payload }),
+      });
+      // Эхо сервера (нормализованный JSON) — app-root обновляет currentBot,
+      // чтобы конфиг «пережил» переход между разделами без повторного GET
+      onSaved?.(d.bot?.intakeConfig ?? JSON.stringify(payload));
+      toast({ title: 'Настройки сбора данных сохранены' });
+    } catch (err) {
+      toast({
+        title: 'Не удалось сохранить настройки',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'destructive',
+      });
+    } finally {
+      busyRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="glass space-y-4 rounded-2xl p-4 sm:p-6">
+      <div className="flex items-start gap-3">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+          <UserRound className="h-5 w-5" aria-hidden />
+        </div>
+        <div className="min-w-0">
+          <h3 className="font-medium">Бот «{bot.name}»</h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            До запуска сценария бот спросит данные клиента — они попадут в карточку клиента и
+            в переменные {'{{client.name}}'}, {'{{client.phone}}'}, {'{{client.email}}'}.
+          </p>
+        </div>
+      </div>
+
+      <IntakeToggleRow
+        id="intake-enabled"
+        label="Собирать данные при первом обращении"
+        checked={form.enabled}
+        onCheckedChange={(v) => patch({ enabled: v })}
+      />
+
+      {form.enabled && (
+        <>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <IntakeToggleRow
+              id="intake-ask-name"
+              label="Спрашивать имя"
+              checked={form.askName}
+              onCheckedChange={(v) => patch({ askName: v })}
+            />
+            <IntakeToggleRow
+              id="intake-ask-phone"
+              label="Спрашивать телефон"
+              checked={form.askPhone}
+              onCheckedChange={(v) => patch({ askPhone: v })}
+            />
+            <IntakeToggleRow
+              id="intake-require-phone"
+              label="Требовать телефон"
+              hint="Иначе клиент может пропустить вопрос словом «пропустить»"
+              checked={form.requirePhone}
+              disabled={!form.askPhone}
+              onCheckedChange={(v) => patch({ requirePhone: v })}
+            />
+            <IntakeToggleRow
+              id="intake-ask-email"
+              label="Спрашивать почту"
+              checked={form.askEmail}
+              onCheckedChange={(v) => patch({ askEmail: v })}
+            />
+            <IntakeToggleRow
+              id="intake-create-contact"
+              label="Создавать контакт в Bitrix24"
+              hint="По собранным данным создаётся или обновляется контакт CRM"
+              checked={form.createContact}
+              onCheckedChange={(v) => patch({ createContact: v })}
+            />
+          </div>
+
+          <Collapsible open={textsOpen} onOpenChange={setTextsOpen} className="rounded-xl border">
+            <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 p-3 text-left text-sm font-medium transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              Тексты бота
+              <ChevronDown
+                className={cn('h-4 w-4 shrink-0 text-muted-foreground transition-transform', textsOpen && 'rotate-180')}
+                aria-hidden
+              />
+            </CollapsibleTrigger>
+            <CollapsibleContent className="border-t p-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="intake-text-name" className="text-xs font-medium text-muted-foreground">
+                    Вопрос имени
+                  </Label>
+                  <Textarea
+                    id="intake-text-name"
+                    rows={2}
+                    maxLength={300}
+                    value={form.texts.name}
+                    onChange={(e) => patchText('name')(e.target.value)}
+                    placeholder={DEFAULT_INTAKE_TEXTS.name}
+                    className="text-sm"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="intake-text-phone" className="text-xs font-medium text-muted-foreground">
+                    Вопрос телефона
+                  </Label>
+                  <Textarea
+                    id="intake-text-phone"
+                    rows={2}
+                    maxLength={300}
+                    value={form.texts.phone}
+                    onChange={(e) => patchText('phone')(e.target.value)}
+                    placeholder={DEFAULT_INTAKE_TEXTS.phone}
+                    className="text-sm"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="intake-text-email" className="text-xs font-medium text-muted-foreground">
+                    Вопрос почты
+                  </Label>
+                  <Textarea
+                    id="intake-text-email"
+                    rows={2}
+                    maxLength={300}
+                    value={form.texts.email}
+                    onChange={(e) => patchText('email')(e.target.value)}
+                    placeholder={DEFAULT_INTAKE_TEXTS.email}
+                    className="text-sm"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="intake-text-thanks" className="text-xs font-medium text-muted-foreground">
+                    Финальная фраза
+                  </Label>
+                  <Textarea
+                    id="intake-text-thanks"
+                    rows={2}
+                    maxLength={300}
+                    value={form.texts.thanks}
+                    onChange={(e) => patchText('thanks')(e.target.value)}
+                    placeholder={DEFAULT_INTAKE_TEXTS.thanks}
+                    className="text-sm"
+                  />
+                </div>
+              </div>
+              <p className="mt-2 text-xs text-muted-foreground">
+                Пустое поле — стандартный текст бота. Поддерживаются переменные вида {'{{client.name}}'}.
+              </p>
+            </CollapsibleContent>
+          </Collapsible>
+        </>
+      )}
+
+      <div className="flex items-center justify-end border-t pt-4">
+        <Button onClick={() => void save()} disabled={saving} className="h-11 sm:h-9">
+          {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+          Сохранить
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 // ─── Вью ───────────────────────────────────────────────────────────────────────
 
-export default function B24View({ onBack }: { onBack: () => void }) {
+export default function B24View({
+  onBack,
+  bot,
+  onIntakeSaved,
+}: {
+  onBack: () => void;
+  /** 5-a: выбранный на дашборде бот — для карточки «Сбор данных клиента» */
+  bot?: B24IntakeBot;
+  /** 5-a: эхо сохранённого intakeConfig → app-root обновляет currentBot */
+  onIntakeSaved?: (intakeConfig: string) => void;
+}) {
   const [loading, setLoading] = useState(true);
   const [integration, setIntegration] = useState<B24Integration | null>(null);
   const [stats, setStats] = useState<B24Stats>({ employees: 0, tasks: 0, openTasks: 0 });
@@ -635,6 +924,31 @@ export default function B24View({ onBack }: { onBack: () => void }) {
                 </div>
               )}
             </div>
+          )}
+        </section>
+
+        {/* ─── 5-a: Сбор данных клиента (per-bot) ─── */}
+        <section aria-labelledby="b24-intake-title" className="space-y-3">
+          <SectionHeading
+            id="b24-intake-title"
+            icon={UserRound}
+            title="Сбор данных клиента"
+            hint="До запуска сценария бот спрашивает имя, телефон и почту — данные попадают в переменные и CRM"
+          />
+          {!bot ? (
+            <div className="glass flex items-start gap-3 rounded-2xl p-4 sm:p-6">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                <UserRound className="h-5 w-5" aria-hidden />
+              </div>
+              <div className="min-w-0">
+                <h3 className="font-medium">Бот не выбран</h3>
+                <p className="text-sm text-muted-foreground">
+                  Выберите бота на дашборде — сбор данных настраивается отдельно для каждого бота.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <IntakeCard bot={bot} onSaved={onIntakeSaved} />
           )}
         </section>
 

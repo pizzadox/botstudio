@@ -44,6 +44,8 @@ function sanitizeBot(bot: Bot) {
     createdAt: bot.createdAt,
     updatedAt: bot.updatedAt,
     mytko: mytkoSummary(bot.mytkoConfig),
+    // 5-a: нормализованный сервером JSON IntakeConfig — эхо PUT для вью Bitrix24
+    intakeConfig: bot.intakeConfig,
   };
 }
 
@@ -129,6 +131,29 @@ export async function PUT(req: NextRequest, { params }: Params) {
       const v = normalizeFlow(body.flow);
       if (!v.ok) return NextResponse.json({ error: v.error }, { status: 400 });
       data.flow = v.flow;
+    }
+    // Настройки intake (сбор данных клиента): валидируем структуру и храним JSON
+    if (body.intakeConfig !== undefined) {
+      const ic = body.intakeConfig as Record<string, unknown> | null;
+      if (ic !== null && typeof ic !== 'object') {
+        return NextResponse.json({ error: 'intakeConfig должен быть объектом' }, { status: 400 });
+      }
+      const texts = (ic?.texts ?? {}) as Record<string, unknown>;
+      const clean = {
+        enabled: ic?.enabled === true,
+        askName: ic?.askName !== false,
+        askPhone: ic?.askPhone !== false,
+        askEmail: ic?.askEmail === true,
+        requirePhone: ic?.requirePhone !== false,
+        createContact: ic?.createContact !== false,
+        texts: {
+          name: typeof texts.name === 'string' ? texts.name.slice(0, 300) : undefined,
+          phone: typeof texts.phone === 'string' ? texts.phone.slice(0, 300) : undefined,
+          email: typeof texts.email === 'string' ? texts.email.slice(0, 300) : undefined,
+          thanks: typeof texts.thanks === 'string' ? texts.thanks.slice(0, 300) : undefined,
+        },
+      };
+      data.intakeConfig = JSON.stringify(clean);
     }
 
     const updated = await db.bot.update({ where: { id: bot.id }, data });

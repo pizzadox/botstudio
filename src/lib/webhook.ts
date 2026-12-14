@@ -3,6 +3,7 @@ import { runEngine, askAssistant, isMainMenuCommand } from '@/lib/flow-engine';
 import type { AiAssistantConfig } from '@/lib/flow-engine';
 import { loadAssistantConfig } from '@/lib/ai-assistant';
 import { getFlowCached } from '@/lib/flow-cache';
+import { parseIntakeConfig } from '@/lib/intake';
 import { inc } from '@/lib/metrics';
 import { ORDER_STATUS_LABELS, ORDER_TYPE_LABELS } from '@/lib/orders';
 import type { EngineState, Flow } from '@/lib/flow-types';
@@ -478,7 +479,10 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
         data: {
           state: JSON.stringify(newState),
           needsOperator: operatorMode,
-          contact: conv.contact ?? msg.contact ?? null,
+          // ФИКС-INTAKE: не затираем контакт, который движок мог только что
+          // обновить (intake/CRM-опознание пишут настоящее имя в диалог).
+          // Дописываем только если в диалоге пусто и пришло что-то новое.
+          ...(!conv.contact && msg.contact ? { contact: msg.contact } : {}),
           channelId: conv.channelId ?? channel.id,
           status: 'open',
           // IMP-26-01 (REV-5б): новое сообщение посетителя переоткрывает закрытый
@@ -540,6 +544,7 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
           botId: channel.botId,
           conversationId: conv.id,
           externalUserId: conv.externalUserId,
+          intake: parseIntakeConfig(channel.bot.intakeConfig),
         });
         for (const m of result.messages)
           messages.push({ text: m.text, buttons: m.buttons, nodeId: m.nodeId }); // IMP-25-11
@@ -746,6 +751,7 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
         botId: channel.botId,
         conversationId: conv.id,
         externalUserId: conv.externalUserId,
+        intake: parseIntakeConfig(channel.bot.intakeConfig),
       });
       for (const m of result.messages)
         messages.push({ text: m.text, buttons: m.buttons, nodeId: m.nodeId }); // IMP-25-11

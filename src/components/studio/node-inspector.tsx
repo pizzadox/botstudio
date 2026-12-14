@@ -18,10 +18,10 @@ import { api } from '@/lib/client-api';
 import type { ConditionOp, FlowButton, FlowNode, FlowNodeData } from '@/lib/flow-types';
 import { CONDITION_OP_LABELS, NODE_META } from '@/lib/flow-types';
 import { NODE_DARK, NODE_ICONS } from './flow-node';
+import VariablePicker from './variable-picker';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   Select,
   SelectContent,
@@ -137,11 +137,14 @@ const clampDeadlineDays = (raw: string): number | undefined => {
 
 export default function NodeInspector({
   node,
+  flowNodes,
   onChange,
   onDelete,
   onClose,
 }: {
   node: FlowNode;
+  /** 5-a: все узлы сценария — источник «Переменных сценария» для пикера вставки */
+  flowNodes: FlowNode[];
   onChange: (patch: Partial<FlowNodeData>) => void;
   onDelete: () => void;
   onClose: () => void;
@@ -194,7 +197,10 @@ export default function NodeInspector({
         </Button>
       </div>
 
-      <ScrollArea className="flex-1">
+      {/* ФИКС-ПАНЕЛИ: plain div вместо ScrollArea — Radix viewport без min-h-0
+          растёт до высоты контента (скролл не появлялся, низ уходил за экран),
+          а table-режим обрезал контент справа. Эталон — inbox-view.tsx:1497. */}
+      <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="space-y-4 p-4">
           <div className="space-y-2">
             <Label htmlFor="insp-label" className="text-xs font-medium">Название блока</Label>
@@ -208,9 +214,16 @@ export default function NodeInspector({
 
           {(node.type === 'message' || node.type === 'question' || node.type === 'handoff') && (
             <div className="space-y-2">
-              <Label htmlFor="insp-text" className="text-xs font-medium">
-                {node.type === 'question' ? 'Текст вопроса' : 'Текст сообщения'}
-              </Label>
+              {/* 5-a: пикер переменных в строке Label — вставка в конец текста */}
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="insp-text" className="text-xs font-medium">
+                  {node.type === 'question' ? 'Текст вопроса' : 'Текст сообщения'}
+                </Label>
+                <VariablePicker
+                  flowNodes={flowNodes}
+                  onInsert={(tpl) => onChange({ text: (d.text ?? '') + tpl })}
+                />
+              </div>
               <BoundedTextarea
                 id="insp-text"
                 rows={4}
@@ -478,7 +491,17 @@ export default function NodeInspector({
                   </div>
 
                   <div className="space-y-2">
-                    <Label className="text-xs font-medium text-muted-foreground">Название задачи</Label>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label className="text-xs font-medium text-muted-foreground">Название задачи</Label>
+                      <VariablePicker
+                        flowNodes={flowNodes}
+                        onInsert={(tpl) =>
+                          onChange({
+                            createTask: { ...d.createTask, title: (d.createTask?.title ?? '') + tpl },
+                          })
+                        }
+                      />
+                    </div>
                     <Input
                       className="h-9"
                       // IMP-33-01: aria-label = текст видимой Label
@@ -492,7 +515,17 @@ export default function NodeInspector({
                   </div>
 
                   <div className="space-y-2">
-                    <Label className="text-xs font-medium text-muted-foreground">Описание</Label>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label className="text-xs font-medium text-muted-foreground">Описание</Label>
+                      <VariablePicker
+                        flowNodes={flowNodes}
+                        onInsert={(tpl) =>
+                          onChange({
+                            createTask: { ...d.createTask, description: (d.createTask?.description ?? '') + tpl },
+                          })
+                        }
+                      />
+                    </div>
                     <Textarea
                       rows={3}
                       // IMP-33-01: aria-label = текст видимой Label
@@ -1056,7 +1089,7 @@ export default function NodeInspector({
             </div>
           )}
         </div>
-      </ScrollArea>
+      </div>
 
       <div className="border-t p-3">
         <Button

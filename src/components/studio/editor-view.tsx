@@ -1,10 +1,11 @@
 'use client';
 
-import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { DragEvent, MouseEvent } from 'react';
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden';
 import {
   AlertTriangle,
+  Braces,
   ChevronLeft,
   Loader2,
   MessageSquareText,
@@ -39,11 +40,18 @@ import { flowNodeTypes, type FlowCardNode } from './flow-node';
 import NodePalette, { NodePaletteStrip } from './node-palette';
 import NodeInspector from './node-inspector';
 import TestChat from './test-chat';
+import { VariableCatalog } from './variable-picker';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { toast } from '@/hooks/use-toast';
@@ -224,6 +232,8 @@ function EditorInner({
   const [status, setStatus] = useState(bot.status);
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'unsaved'>('saved');
   const [testOpen, setTestOpen] = useState(false);
+  // 5-a: Sheet-справочник переменных (кнопка «Переменные» в шапке редактора)
+  const [varsOpen, setVarsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   // IMP-FE21-01: ошибка загрузки сценария — канвас заменяется error-карточкой,
   // автосейв и правки заблокированы, чтобы не перезаписать реальный сценарий пустым
@@ -520,6 +530,19 @@ function EditorInner({
   const onNodeClick = (_: MouseEvent, node: FlowCardNode) => setSelectedId(node.id);
 
   const selectedNode: FlowNode | null = nodes.find((n) => n.id === selectedId)?.data.node ?? null;
+  // 5-a: все узлы сценария как FlowNode[] — источник «Переменных сценария» для пикера/справочника
+  const flowNodes = useMemo(() => nodes.map((n) => n.data.node), [nodes]);
+
+  // 5-a: клик по переменной в Sheet-справочнике — копия шаблона в буфер
+  const copyVariable = useCallback(async (name: string) => {
+    const tpl = `{{${name}}}`;
+    try {
+      await navigator.clipboard.writeText(tpl);
+      toast({ title: `Скопировано: ${tpl}` });
+    } catch {
+      toast({ title: `Переменная: ${tpl}`, description: 'Выделите и скопируйте вручную' });
+    }
+  }, []);
 
   const updateNode = useCallback(
     (nodeId: string, patch: Partial<FlowNodeData>) => {
@@ -754,6 +777,16 @@ function EditorInner({
               {status === 'published' ? 'Опубликован' : 'Черновик'}
             </Label>
           </div>
+          {/* 5-a: справочник переменных сценария и системных */}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setVarsOpen(true)}
+            aria-label="Справочник переменных"
+          >
+            <Braces className="h-4 w-4" aria-hidden />
+            Переменные
+          </Button>
           <Button
             size="sm"
             variant={testOpen ? 'default' : 'outline'}
@@ -844,6 +877,7 @@ function EditorInner({
           <div className="glass flex w-80 shrink-0 flex-col border-l xl:w-96">
             <NodeInspector
               node={selectedNode}
+              flowNodes={flowNodes}
               onChange={(patch) => updateNode(selectedNode.id, patch)}
               onDelete={() => deleteNode(selectedNode.id)}
               onClose={() => setSelectedId(null)}
@@ -873,11 +907,41 @@ function EditorInner({
           {selectedNode && (
             <NodeInspector
               node={selectedNode}
+              flowNodes={flowNodes}
               onChange={(patch) => updateNode(selectedNode.id, patch)}
               onDelete={() => deleteNode(selectedNode.id)}
               onClose={() => setSelectedId(null)}
             />
           )}
+        </SheetContent>
+      </Sheet>
+
+      {/* 5-a: Sheet-справочник переменных (кнопка «Переменные» в шапке) */}
+      <Sheet open={varsOpen} onOpenChange={setVarsOpen}>
+        <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-md">
+          <SheetHeader className="border-b pr-12">
+            <SheetTitle className="flex items-center gap-2 text-base">
+              <Braces className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+              Переменные
+            </SheetTitle>
+            <SheetDescription className="text-xs leading-relaxed">
+              Вставляйте {'{{переменную}}'} в любые тексты — движок подставит значение при
+              выполнении сценария. Нажмите на переменную, чтобы скопировать её.
+            </SheetDescription>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+            <VariableCatalog flowNodes={flowNodes} onPick={(name) => void copyVariable(name)} />
+            <div className="rounded-xl border bg-muted/40 p-3 text-xs leading-relaxed text-muted-foreground">
+              <p className="font-medium text-foreground">Примеры</p>
+              <p className="mt-1">
+                «Здравствуйте, {'{{client.name}}'}! Ваша заявка №{'{{order.number}}'} принята.»
+              </p>
+              <p className="mt-1">«Ответственный по задаче: {'{{task.responsible}}'}.»</p>
+              <p className="mt-1">
+                Ответ на вопрос сохраняется в переменную блока «Вопрос» — например, {'{{имя}}'}.
+              </p>
+            </div>
+          </div>
         </SheetContent>
       </Sheet>
 

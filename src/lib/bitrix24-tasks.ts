@@ -354,3 +354,55 @@ export async function b24FindContactByPhone(
   }
   return null;
 }
+
+/** Создать или обновить контакт CRM по данным intake.
+ *  existingId — обновляем известный контакт; иначе ищем по телефону,
+ *  при отсутствии — создаём новый. Возвращает ID контакта портала. */
+export async function b24UpsertContact(
+  int: IntegrationRecord,
+  data: { name?: string | null; phone?: string | null; email?: string | null; existingId?: number | null }
+): Promise<{ ok: boolean; contactId?: number; created?: boolean; error?: string }> {
+  const client = createB24Client(integrationMeta(int));
+  const name = (data.name ?? '').trim();
+  const phone = (data.phone ?? '').trim();
+  const email = (data.email ?? '').trim();
+
+  // 1. Известный контакт — дополняем (не затираем пустым)
+  if (data.existingId) {
+    const fields: Record<string, unknown> = {};
+    if (name) fields.NAME = name;
+    if (phone) fields.PHONE = [{ VALUE: phone }];
+    if (email) fields.EMAIL = [{ VALUE: email }];
+    if (Object.keys(fields).length > 0) {
+      const res = await client.call('crm.contact.update', { id: data.existingId, fields });
+      if (!res.ok) return { ok: false, error: res.error_description ?? res.error };
+    }
+    return { ok: true, contactId: data.existingId, created: false };
+  }
+
+  // 2. Поиск по телефону — совпадение → подтягиваем/дополняем
+  if (phone) {
+    const found = await b24FindContactByPhone(int, phone);
+    if (found) {
+      const fields: Record<string, unknown> = {};
+      if (name) fields.NAME = name;
+      if (email) fields.EMAIL = [{ VALUE: email }];
+      if (Object.keys(fields).length > 0) {
+        await client.call('crm.contact.update', { id: found.contactId, fields });
+      }
+      return { ok: true, contactId: found.contactId, created: false };
+    }
+  }
+
+  // 3. Новый контакт
+  const fields: Record<string, unknown> = {};
+  if (name) fields.NAME = name;
+  if (phone) fields.PHONE = [{ VALUE: phone }];
+  if (email) fields.EMAIL = [{ VALUE: email }];
+  const res = await client.call<number>('crm.contact.add', { fields });
+  if (!res.ok) return { ok: false, error: res.error_description ?? res.error };
+  const contactId = Number(res.result);
+  return Number.isFinite(contactId)
+    ? { ok: true, contactId, created: true }
+    : { ok: false, error: 'портал не вернул ID контакта' };
+}

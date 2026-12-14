@@ -303,7 +303,11 @@ export default function Shell({
               </div>
             </div>
 
-            <nav aria-label="Разделы студии" className="flex-1 space-y-1 px-3">
+            <nav
+              aria-label="Разделы студии"
+              // ФИКС-ПАНЕЛИ: min-h-0 + скролл — на низких окнах навигация не уходила за экран
+              className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3"
+            >
               {NAV.map((n) => (
                 <div key={n.key} className="relative">
                   <Tooltip>

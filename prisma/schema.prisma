@@ -39,6 +39,9 @@ model Bot {
   flow          String          @default("{}")
   /// Настройки ИИ-ассистента: { enabled, prompt, reaskMenu }
   aiConfig      String          @default("{}")
+  /// Настройки сбора данных клиента при первом обращении:
+  /// { enabled, askName, askPhone, askEmail, requirePhone, createContact, texts }
+  intakeConfig  String          @default("{}")
   /// Настройки интеграции MyTKO: { enabled, apiUrl, username, password, lkCodes, token, tokenIssuedAt, directions, useAllAreas, areasSyncedAt }
   mytkoConfig   String          @default("{}")
   createdAt     DateTime        @default(now())
@@ -125,6 +128,13 @@ model Conversation {
   orders         Order[]
   /// IMP-23-BE-01: жалобы, зарегистрированные в этом диалоге (сценарием бота)
   complaints     Complaint[]
+  /// Данные клиента из intake (первое обращение): телефон/почта
+  clientPhone    String?
+  clientEmail    String?
+  /// ID контакта CRM Bitrix24 (создан/найден по телефону при intake)
+  b24ContactId   Int?
+  /// Момент завершения intake; null — данные ещё не собраны
+  intakeAt       DateTime?
 
   @@unique([botId, source, externalId])
   @@index([botId, source, externalUserId])

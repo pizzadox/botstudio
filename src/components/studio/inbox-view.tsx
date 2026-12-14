@@ -429,7 +429,7 @@ const MessageBubble = memo(function MessageBubble({ m }: { m: ChatMessage }) {
             <Headset className="h-3 w-3" /> оператор
           </div>
         )}
-        <div className="whitespace-pre-wrap">{m.text}</div>
+        <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{m.text}</div>
         <div
           className={cn(
             'text-right text-[10px]',
@@ -472,7 +472,7 @@ function OptimisticBubble({
             : 'bg-primary text-primary-foreground opacity-70'
         )}
       >
-        <div className="whitespace-pre-wrap">{msg.text}</div>
+        <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{msg.text}</div>
         <div className="flex items-center justify-end gap-1.5 text-[10px]">
           {isError ? (
             <>

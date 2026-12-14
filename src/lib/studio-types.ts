@@ -21,6 +21,8 @@ export interface BotListItem {
   channelTypes: string[];
   /// lastStatus каналов для бейджа «канал ОК/ошибка» (заполняется с волны 22)
   channelStatuses?: { type: string; lastStatus: string | null }[];
+  /// 5-a: настройки сбора данных клиента (JSON IntakeConfig; null — не настроены)
+  intakeConfig?: string | null;
 }
 
 export interface Stats {

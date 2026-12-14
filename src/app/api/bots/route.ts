@@ -18,6 +18,8 @@ export async function GET(req: NextRequest) {
       updatedAt: true,
       /// Настройки MyTKO — для бейджа «синхронизировано с MyTKO» на карточке
       mytkoConfig: true,
+      // 5-a: intake — сбор данных клиента (per-bot JSON-конфиг для вью Bitrix24)
+      intakeConfig: true,
       // IMP-BE22 (22-BE2): lastStatus для бейджа «канал ОК/ошибка» на карточке
       channels: { select: { id: true, type: true, active: true, lastStatus: true } },
       _count: { select: { conversations: true, channels: true, orders: true } },
@@ -65,6 +67,8 @@ export async function GET(req: NextRequest) {
         ordersCount: b._count.orders,
         channelStatuses: b.channels.map((c) => ({ type: c.type, lastStatus: c.lastStatus })),
         channelTypes: b.channels.map((c) => c.type),
+        // 5-a: JSON-строка IntakeConfig — фронт парсит safe JSON.parse
+        intakeConfig: b.intakeConfig,
       };
     }),
     stats: {

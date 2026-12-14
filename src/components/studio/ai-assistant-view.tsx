@@ -640,7 +640,7 @@ function AiAssistantViewBase({
                 >
                   <div
                     className={cn(
-                      'max-w-[85%] whitespace-pre-line rounded-2xl px-3.5 py-2 text-sm leading-snug sm:max-w-[75%]',
+                      'max-w-[85%] whitespace-pre-line [overflow-wrap:anywhere] rounded-2xl px-3.5 py-2 text-sm leading-snug sm:max-w-[75%]',
                       m.role === 'user'
                         ? 'rounded-br-md bg-primary text-primary-foreground'
                         : 'rounded-bl-md bg-muted'

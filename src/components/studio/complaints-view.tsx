@@ -1294,7 +1294,7 @@ export default memo(function ComplaintsView({
               {fullItem?.happenedAt ? ` · ${fmtDay(fullItem.happenedAt)}` : ''}
             </DialogDescription>
           </DialogHeader>
-          <p className="max-h-[50vh] overflow-y-auto whitespace-pre-wrap text-sm leading-relaxed">
+          <p className="max-h-[50vh] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed">
             {fullItem?.description}
           </p>
           {fullItem?.contact && (

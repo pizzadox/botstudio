@@ -926,6 +926,19 @@ export default function AppRoot() {
     () => (botId !== null && botName !== null ? { id: botId, name: botName } : null),
     [botId, botName]
   );
+  // 5-a: бот для карточки «Сбор данных клиента» в B24View (+ intakeConfig для формы)
+  const b24Bot = useMemo(
+    () =>
+      currentBot
+        ? { id: currentBot.id, name: currentBot.name, intakeConfig: currentBot.intakeConfig ?? null }
+        : null,
+    [currentBot]
+  );
+  // 5-a: эхо сохранённого intakeConfig — чтобы конфиг пережил переход между разделами
+  const onIntakeSaved = useCallback(
+    (intakeConfig: string) => setCurrentBot((b) => (b ? { ...b, intakeConfig } : b)),
+    []
+  );
   // Бейджи навигации — тоже стабильный объект (badges меняется только при фактическом
   // изменении счётчиков, см. onTotals выше)
   const shellBadges = useMemo(
@@ -1056,8 +1069,10 @@ export default function AppRoot() {
       {view === 'areas' && currentBot && (
         <AreasView key={currentBot.id} botId={currentBot.id} onBack={goDashboard} />
       )}
-      {/* 9-a: Bitrix24 — интеграция уровня аккаунта, работает без выбранного бота */}
-      {view === 'b24' && <B24View onBack={goDashboard} />}
+      {/* 9-a: Bitrix24 — интеграция уровня аккаунта; карточка intake — по выбранному боту (5-a) */}
+      {view === 'b24' && (
+        <B24View onBack={goDashboard} bot={b24Bot ?? undefined} onIntakeSaved={onIntakeSaved} />
+      )}
       {/* 9-a: b24 не требует бота — из «Бот не выбран» исключён */}
       {view !== 'dashboard' && view !== 'b24' && !currentBot && (
         <section className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
