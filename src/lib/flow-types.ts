@@ -8,9 +8,86 @@ export type FlowNodeType =
   | 'condition'
   | 'ai'
   | 'http'
+  | 'action'
   | 'delay'
   | 'handoff'
   | 'end';
+
+// ─── Узел «Действие»: операции без кода (конструктор) ─────────────────────────
+// Раньше запросы Bitrix24 (поиск контакта, задача), создание заявок/жалоб и
+// записи в переменные были зашиты в движке на message/question-узлах. Теперь
+// это явные операции узла «action»: сценарист добавляет/удаляет/меняет порядок
+// прямо в конструкторе, а движок лишь исполняет список data.actions.
+
+export type FlowActionOpType =
+  | 'set_var'
+  | 'b24_find_contact'
+  | 'b24_upsert_contact'
+  | 'b24_create_task'
+  | 'create_order'
+  | 'create_complaint';
+
+export const FLOW_ACTION_LABELS: Record<FlowActionOpType, string> = {
+  set_var: 'Записать переменную',
+  b24_find_contact: 'B24: найти клиента по телефону',
+  b24_upsert_contact: 'B24: создать/обновить контакт',
+  b24_create_task: 'B24: создать задачу',
+  create_order: 'Создать заявку',
+  create_complaint: 'Зарегистрировать жалобу',
+};
+
+/**
+ * Одна операция узла «Действие». Общие поля операций:
+ *  - входные *Var — имя переменной или шаблон «{{city}}, {{street}}»;
+ *  - выходные out*Var — куда записать результат (по умолчанию прежние
+ *    имена {{task.id}}, {{order.number}} и т.д. — старые сценарии совместимы).
+ */
+export interface FlowActionOp {
+  id: string;
+  type: FlowActionOpType;
+  /** set_var: имя переменной */
+  name?: string;
+  /** set_var: значение — шаблон с {{переменными}} */
+  value?: string;
+  /** b24_find_contact: телефон клиента (переменная/шаблон) */
+  phoneVar?: string;
+  /** b24_find_contact: куда записать имя клиента из CRM */
+  outNameVar?: string;
+  /** b24_find_contact: куда записать компанию */
+  outCompanyVar?: string;
+  /** b24_upsert_contact: имя (переменная/шаблон) */
+  nameVar?: string;
+  /** b24_upsert_contact: email (переменная/шаблон) */
+  emailVar?: string;
+  /** b24_create_task / create_order / create_complaint: общий набор */
+  title?: string;
+  description?: string;
+  responsibleId?: number;
+  responsibleVar?: string;
+  priority?: 1 | 2 | 3;
+  deadlineDays?: number;
+  clientNameVar?: string;
+  clientPhoneVar?: string;
+  outIdVar?: string;
+  outNumberVar?: string;
+  outResponsibleVar?: string;
+  outLinkVar?: string;
+  outErrorVar?: string;
+  /** create_order: тип заявки */
+  orderType?: 'waste' | 'kgm' | 'other';
+  cityVar?: string;
+  addressVar?: string;
+  sizeVar?: string;
+  dateVar?: string;
+  comment?: string;
+  autoAssignCrew?: boolean;
+  autoB24Lead?: boolean;
+  /** create_complaint */
+  complaintType?: 'no_pickup' | 'damaged' | 'overflow' | 'other';
+  typeVar?: string;
+  descriptionVar?: string;
+  whenVar?: string;
+}
 
 export type ConditionOp =
   | 'eq'
@@ -31,6 +108,12 @@ export interface FlowNodeData {
   label?: string;
   text?: string;
   variable?: string;
+  /**
+   * Узел «Действие»: список операций (запросы B24, заявки, запись переменных),
+   * исполняемых по порядку перед показом необязательного text. Настраивается
+   * в конструкторе (инспектор узла) — см. FlowActionOp.
+   */
+  actions?: FlowActionOp[];
   /**
    * Автопроверка ответа на вопрос:
    *  phone — телефон РФ (10–11 цифр); address — адрес существует (геокодинг).
@@ -241,6 +324,12 @@ export const NODE_META: Record<
     description: 'Вызвать внешний API / вебхук',
     color: 'text-fuchsia-600',
     bg: 'bg-fuchsia-100',
+  },
+  action: {
+    title: 'Действие',
+    description: 'Запросы Bitrix24, заявки и запись переменных — без кода',
+    color: 'text-lime-700',
+    bg: 'bg-lime-100',
   },
   delay: {
     title: 'Пауза',

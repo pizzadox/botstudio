@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils';
 
 const ORDER: FlowNodeType[] = [
   'message',
+  'action',
   'question',
   'buttons',
   'condition',

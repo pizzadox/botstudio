@@ -10,6 +10,15 @@ import { parseWishDate } from '@/lib/wish-date';
 import { inc } from '@/lib/metrics';
 // IMP-30-01: дефолтный сценарий нового бота собирается фабрикой шаблонов
 import { buildTemplateFlow } from '@/lib/flow-templates';
+// Узел «Действие»: операции (B24/заявки/переменные) исполняет flow-actions;
+// жалобные помощники — общие (движок + действия), живут в flow-complaints
+import { runFlowActions } from '@/lib/flow-actions';
+import {
+  COMPLAINT_TYPES,
+  createScenarioComplaint,
+  mapComplaintType,
+  parseComplaintWhen,
+} from '@/lib/flow-complaints';
 import type {
   ConditionOp,
   EngineMessage,
@@ -49,6 +58,17 @@ export interface EngineContext {
   externalUserId?: string | null;
   /** Настройки intake (сбор данных клиента при первом обращении) */
   intake?: IntakeConfig;
+  /**
+   * Предзаполненные данные клиента с сайта/мессенджера (например, телефон
+   * залогиненного посетителя из URL виджета). При первом входе используются
+   * до вопросов intake: телефон сразу сверяется с CRM Bitrix24 — совпадение
+   * → данные контакта подтягиваются в переменные беседы.
+   */
+  prefill?: {
+    phone?: string;
+    name?: string;
+    email?: string;
+  };
 }
 
 /** Кнопка/команда возврата в главное меню — доступна пользователю всегда */
@@ -172,106 +192,9 @@ export function interpolate(
 
 // ─── Жалобы (IMP-23-BE-04) ───────────────────────────────────────────────────
 
-const COMPLAINT_TYPES = new Set(['no_pickup', 'damaged', 'overflow', 'other']);
-
-/** Ключевые слова типа жалобы: порядок важен (первое совпадение wins) */
-const COMPLAINT_TYPE_PATTERNS: [RegExp, ComplaintType][] = [
-  [/вывез|вывоз/, 'no_pickup'],
-  [/поврежд|сломан|разбит/, 'damaged'],
-  [/переполн/, 'overflow'],
-];
-
-type ComplaintType = 'no_pickup' | 'damaged' | 'overflow' | 'other';
-
-/** Свободный текст (текст кнопки/ответ) → каноничный тип жалобы */
-function mapComplaintType(raw: string): ComplaintType {
-  const s = (raw ?? '').toLowerCase();
-  for (const [re, type] of COMPLAINT_TYPE_PATTERNS) {
-    if (re.test(s)) return type;
-  }
-  return 'other';
-}
-
-/** whenVar — свободный текст («вчера», «24.10», «3 октября»).
- *  IMP-25-13: русские даты разбираются parseWishDate (импорт из wish-date.ts —
- *  цикла нет: wish-date самодостаточен и ничего не импортирует из движка);
- *  «вчера/позавчера» добавлены локально (в wish-date их нет — парсер заявок
- *  смотрит только вперёд). ISO/числовые даты — прежний new Date() fallback;
- *  нераспознанное → null, как раньше. */
-function parseComplaintWhen(raw: string): Date | null {
-  const v = (raw ?? '').trim();
-  if (!v) return null;
-  const parsed = parseWishDate(v);
-  if (parsed.matched && parsed.date) return parsed.date;
-  // вчера/позавчера — по календарю Europe/Moscow (сервис Новгородской области,
-  // как в wish-date; не зависит от TZ сервера)
-  const lower = v.toLowerCase().replace(/ё/g, 'е');
-  const m = /(?:^|[^\p{L}\p{N}])(позавчера|вчера)(?=$|[^\p{L}\p{N}])/u.exec(lower);
-  if (m) {
-    const offset = m[1] === 'позавчера' ? -2 : -1;
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Europe/Moscow',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(new Date());
-    const get = (t: string) => parseInt(parts.find((p) => p.type === t)?.value ?? '', 10);
-    const d = new Date(Date.UTC(get('year'), get('month') - 1, get('day') + offset, 9, 0, 0));
-    if (!Number.isNaN(d.getTime())) return d; // полдень московского дня в UTC (как в wish-date)
-  }
-  const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
-/**
- * Создание жалобы из сценария: number = max+1 по боту (ретрай на гонку
- * unique(botId, number) — как у заявок). Ошибки НЕ роняют движок (try/catch
- * в месте вызова).
- */
-async function createScenarioComplaint(input: {
-  botId: string;
-  conversationId?: string | null;
-  type: string;
-  description: string;
-  happenedAt?: Date | null;
-  contact?: string | null;
-  // IMP-24-BE-04: адрес/координаты инцидента (сценарий, последняя заявка диалога или геокодинг)
-  address?: string | null;
-  lat?: number | null;
-  lng?: number | null;
-}) {
-  const agg = await db.complaint.aggregate({
-    where: { botId: input.botId },
-    _max: { number: true },
-  });
-  const base = (agg._max.number ?? 0) + 1;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      return await db.complaint.create({
-        data: {
-          botId: input.botId,
-          conversationId: input.conversationId ?? null,
-          number: base + attempt,
-          type: COMPLAINT_TYPES.has(input.type) ? input.type : 'other',
-          status: 'new',
-          description: input.description.trim().slice(0, 2000),
-          happenedAt: input.happenedAt ?? null,
-          contact: input.contact ?? null,
-          // IMP-24-BE-04: гео-контекст жалобы
-          address: input.address?.trim().slice(0, 300) || null,
-          lat: input.lat ?? null,
-          lng: input.lng ?? null,
-          source: 'scenario',
-        },
-      });
-    } catch (e) {
-      const code = e && typeof e === 'object' && 'code' in e ? (e as { code?: string }).code : undefined;
-      if (code === 'P2002' && attempt < 2) continue;
-      throw e;
-    }
-  }
-  throw new Error('complaint_number_race');
-}
+// Жалобные помощники (COMPLAINT_TYPES, mapComplaintType, parseComplaintWhen,
+// createScenarioComplaint) переехали в src/lib/flow-complaints.ts — они общие
+// для движка и операций узла «Действие» (flow-actions.ts).
 
 const VAR_RE = /\{\{\s*([\w.]+)\s*\}\}/g;
 
@@ -609,15 +532,120 @@ export async function runEngine(
     }
   };
 
+  // ─── Prefill: данные клиента с сайта → опознание в CRM до сценария ────────
+  // Виджет может передать телефон/имя/почту посетителя (например, залогиненного
+  // клиента сайта, /w/<secret>?phone=+7...). При первом входе телефон сразу
+  // сверяется с CRM Bitrix24: совпадение → имя/компания/почта подтягиваются
+  // в переменные беседы ({{b24.contact_name}}, {{client.name}} и т.д.).
+  // Работает и при выключенном intake; повторно для диалога не выполняется.
+  const prefill = ctx?.prefill;
+  if (prefill && state.vars['__prefill_done'] !== '1') {
+    state.vars['__prefill_done'] = '1';
+    if (prefill.name && !state.vars['client.name']) {
+      state.vars['client.name'] = prefill.name.slice(0, 100);
+    }
+    if (prefill.email && isValidEmail(prefill.email) && !state.vars['client.email']) {
+      state.vars['client.email'] = prefill.email;
+    }
+    if (prefill.phone && isValidPhone(prefill.phone)) {
+      state.vars['client.phone'] = prefill.phone;
+      if (ctx.botId) {
+        try {
+          const integration = await findIntegrationForBot(ctx.botId);
+          if (integration) {
+            const contact = await b24FindContactByPhone(integration, prefill.phone);
+            if (contact) {
+              state.vars['b24.contact_name'] = contact.name;
+              state.vars['b24.company'] = contact.companyName ?? '';
+              state.vars['b24.contact_id'] = String(contact.contactId);
+              if (contact.name) state.vars['client.name'] = contact.name;
+              if (contact.emails[0]) state.vars['client.email'] = contact.emails[0];
+              console.log(
+                `[flow-engine] prefill: клиент опознан в CRM по телефону (${contact.name}, #${contact.contactId})`
+              );
+            } else {
+              state.vars['b24.contact_name'] = '';
+              state.vars['b24.company'] = '';
+            }
+          }
+        } catch (err) {
+          console.error('[flow-engine] prefill CRM lookup error:', err);
+        }
+      }
+    }
+  }
+
   // ─── Intake: сбор данных клиента при первом обращении ───────────────────────
   // До основного сценария спрашиваем имя/телефон/почту. Телефон сверяется с CRM
   // Bitrix24 (совпадение → данные подтягиваются из контакта), при отсутствии —
   // контакт создаётся. Диалог связывается с контактом CRM (Conversation.b24ContactId).
   if (ctx?.intake?.enabled && state.vars['__intake_done'] !== '1') {
     const intake = ctx.intake;
-    const steps = intakeSteps(intake);
-    if (steps.length === 0) {
+    const allSteps = intakeSteps(intake);
+    // Шаги, ответы на которые уже известны (prefill с сайта / опознание в CRM),
+    // не спрашиваем — intake продолжает с первого незаполненного.
+    const filled = (step: 'name' | 'phone' | 'email') => !!state.vars[`client.${step}`]?.trim();
+    const steps = allSteps.filter((s) => !filled(s));
+    // Завершение intake: контакт B24 + запись данных в диалог + благодарность.
+    // Общий путь: и после последнего ответа, и когда всё уже известно заранее.
+    const completeIntake = async (): Promise<void> => {
       state.vars['__intake_done'] = '1';
+      if (intake.createContact && ctx.botId) {
+        try {
+          const integration = await findIntegrationForBot(ctx.botId);
+          if (integration) {
+            const up = await b24UpsertContact(integration, {
+              name: state.vars['client.name'] || null,
+              phone: state.vars['client.phone'] || null,
+              email: state.vars['client.email'] || null,
+              existingId: state.vars['b24.contact_id'] ? Number(state.vars['b24.contact_id']) : null,
+            });
+            if (up.ok && up.contactId) state.vars['b24.contact_id'] = String(up.contactId);
+          }
+        } catch (err) {
+          console.error('[flow-engine] intake contact upsert error:', err);
+        }
+      }
+      if (ctx.conversationId) {
+        try {
+          await db.conversation.update({
+            where: { id: ctx.conversationId },
+            data: {
+              ...(state.vars['client.name']
+                ? { contact: state.vars['client.name'].slice(0, 200) }
+                : {}),
+              clientPhone: state.vars['client.phone'] || null,
+              clientEmail: state.vars['client.email'] || null,
+              b24ContactId: state.vars['b24.contact_id']
+                ? Number(state.vars['b24.contact_id'])
+                : null,
+              intakeAt: new Date(),
+            },
+          });
+        } catch {
+          // запись диалога не критична для сценария
+        }
+      }
+      const thanks = intakeText(intake, 'thanks');
+      messages.push({ text: thanks, nodeId: '__intake' });
+      state.history.push({ role: 'bot', text: thanks });
+      // ответ потреблён — запускаем основной сценарий с начала
+      lastInput = '';
+      state.waiting = 'none';
+      state.currentNodeId = null;
+      current = findStart(flow);
+      if (current && current.type === 'start') {
+        current = nextNode(flow, current.id);
+      }
+    };
+    if (steps.length === 0) {
+      if (allSteps.length === 0) {
+        state.vars['__intake_done'] = '1';
+      } else {
+        // все данные уже известны (prefill/CRM) — завершаем intake сразу,
+        // без вопросов: благодарность + основной сценарий
+        await completeIntake();
+      }
     } else {
       let idx = Number(state.vars['__intake_idx'] ?? '-1');
       if (!Number.isFinite(idx)) idx = -1;
@@ -706,55 +734,8 @@ export async function runEngine(
         return askStep(next);
       }
 
-      // завершение intake: контакт B24 + запись данных в диалог
-      state.vars['__intake_done'] = '1';
-      if (intake.createContact && ctx.botId) {
-        try {
-          const integration = await findIntegrationForBot(ctx.botId);
-          if (integration) {
-            const up = await b24UpsertContact(integration, {
-              name: state.vars['client.name'] || null,
-              phone: state.vars['client.phone'] || null,
-              email: state.vars['client.email'] || null,
-              existingId: state.vars['b24.contact_id'] ? Number(state.vars['b24.contact_id']) : null,
-            });
-            if (up.ok && up.contactId) state.vars['b24.contact_id'] = String(up.contactId);
-          }
-        } catch (err) {
-          console.error('[flow-engine] intake contact upsert error:', err);
-        }
-      }
-      if (ctx.conversationId) {
-        try {
-          await db.conversation.update({
-            where: { id: ctx.conversationId },
-            data: {
-              ...(state.vars['client.name']
-                ? { contact: state.vars['client.name'].slice(0, 200) }
-                : {}),
-              clientPhone: state.vars['client.phone'] || null,
-              clientEmail: state.vars['client.email'] || null,
-              b24ContactId: state.vars['b24.contact_id']
-                ? Number(state.vars['b24.contact_id'])
-                : null,
-              intakeAt: new Date(),
-            },
-          });
-        } catch {
-          // запись диалога не критична для сценария
-        }
-      }
-      const thanks = intakeText(intake, 'thanks');
-      messages.push({ text: thanks, nodeId: '__intake' });
-      state.history.push({ role: 'bot', text: thanks });
-      // ответ потреблён — запускаем основной сценарий с начала
-      lastInput = '';
-      state.waiting = 'none';
-      state.currentNodeId = null;
-      current = findStart(flow);
-      if (current && current.type === 'start') {
-        current = nextNode(flow, current.id);
-      }
+      // последний шаг отвечен — завершение intake (общий путь completeIntake)
+      await completeIntake();
     }
   }
 
@@ -1305,6 +1286,24 @@ export async function runEngine(
               state.vars['__http_status'] = 'error';
             }
           }
+        }
+        lastInput = '';
+        current = nextNode(flow, node.id);
+        break;
+      }
+      case 'action': {
+        // Узел «Действие»: операции (запросы B24, заявки/жалобы, запись
+        // переменных) исполняются из конфигурации сценария — без кода.
+        // После операций узел может показать необязательный текст (в нём
+        // доступны результаты: {{task.id}}, {{order.number}} и т.д.).
+        const ops = node.data.actions ?? [];
+        if (ops.length > 0) {
+          await runFlowActions(ops, state, ctx ?? {}, node.data.text);
+        }
+        const text = interpolate(node.data.text ?? '', state.vars, lastInput || undefined);
+        if (text.trim()) {
+          messages.push({ text, nodeId: node.id });
+          state.history.push({ role: 'bot', text });
         }
         lastInput = '';
         current = nextNode(flow, node.id);

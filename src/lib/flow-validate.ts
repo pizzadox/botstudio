@@ -61,10 +61,118 @@ const NODE_TYPES: ReadonlySet<string> = new Set<string>([
   'condition',
   'ai',
   'http',
+  'action',
   'delay',
   'handoff',
   'end',
 ]);
+
+/** Whitelist типов операций узла «Действие» — сверено с FlowActionOpType */
+const ACTION_OP_TYPES: ReadonlySet<string> = new Set<string>([
+  'set_var',
+  'b24_find_contact',
+  'b24_upsert_contact',
+  'b24_create_task',
+  'create_order',
+  'create_complaint',
+]);
+
+/** Максимум операций в одном узле «Действие» */
+const MAX_ACTIONS_PER_NODE = 10;
+
+/**
+ * Узел «Действие»: структурная валидация data.actions. Проверяем только
+ * типы/длины строк — семантика (заполненность полей) остаётся на сценаристе:
+ * пустые поля операции безопасно дают пустые значения, движок не падает.
+ */
+function validateActions(nodeId: string, actions: unknown): string | null {
+  if (!Array.isArray(actions)) {
+    return `Узел «${nodeId}»: data.actions должен быть массивом`;
+  }
+  if (actions.length > MAX_ACTIONS_PER_NODE) {
+    return `Узел «${nodeId}»: не более ${MAX_ACTIONS_PER_NODE} операций (сейчас ${actions.length})`;
+  }
+  for (let i = 0; i < actions.length; i++) {
+    const a = actions[i];
+    if (a === null || typeof a !== 'object' || Array.isArray(a)) {
+      return `Узел «${nodeId}», операция #${i + 1}: должна быть объектом`;
+    }
+    const op = a as Record<string, unknown>;
+    if (typeof op.id !== 'string' || !op.id.trim()) {
+      return `Узел «${nodeId}», операция #${i + 1}: отсутствует id`;
+    }
+    if (typeof op.type !== 'string' || !ACTION_OP_TYPES.has(op.type)) {
+      return `Узел «${nodeId}», операция #${i + 1}: неизвестный тип «${String(op.type)}»`;
+    }
+    // Строковые поля — просто длина (значения могут быть и именами переменных,
+    // и шаблонами {{...}}, полный набор сверяет движок по типу операции)
+    for (const key of [
+      'name',
+      'value',
+      'phoneVar',
+      'outNameVar',
+      'outCompanyVar',
+      'outIdVar',
+      'nameVar',
+      'emailVar',
+      'title',
+      'description',
+      'responsibleVar',
+      'clientNameVar',
+      'clientPhoneVar',
+      'outNumberVar',
+      'outResponsibleVar',
+      'outLinkVar',
+      'outErrorVar',
+      'cityVar',
+      'addressVar',
+      'sizeVar',
+      'dateVar',
+      'comment',
+      'typeVar',
+      'descriptionVar',
+      'whenVar',
+    ] as const) {
+      const v = op[key];
+      if (v === undefined || v === null) continue;
+      if (typeof v !== 'string' || v.length > MAX_NODE_TEXT) {
+        return `Узел «${nodeId}», операция #${i + 1}: ${key} — строка до ${MAX_NODE_TEXT} символов`;
+      }
+    }
+    if (op.responsibleId !== undefined && op.responsibleId !== null) {
+      if (typeof op.responsibleId !== 'number' || !Number.isFinite(op.responsibleId)) {
+        return `Узел «${nodeId}», операция #${i + 1}: responsibleId — число (ID сотрудника портала)`;
+      }
+    }
+    if (op.priority !== undefined && op.priority !== null && ![1, 2, 3].includes(Number(op.priority))) {
+      return `Узел «${nodeId}», операция #${i + 1}: priority — 1, 2 или 3`;
+    }
+    if (
+      op.deadlineDays !== undefined &&
+      op.deadlineDays !== null &&
+      (typeof op.deadlineDays !== 'number' || op.deadlineDays < 0 || op.deadlineDays > 365)
+    ) {
+      return `Узел «${nodeId}», операция #${i + 1}: deadlineDays — число 0–365`;
+    }
+    if (op.autoAssignCrew !== undefined && typeof op.autoAssignCrew !== 'boolean') {
+      return `Узел «${nodeId}», операция #${i + 1}: autoAssignCrew — boolean`;
+    }
+    if (op.autoB24Lead !== undefined && typeof op.autoB24Lead !== 'boolean') {
+      return `Узел «${nodeId}», операция #${i + 1}: autoB24Lead — boolean`;
+    }
+    if (op.orderType !== undefined && op.orderType !== null && !ORDER_TYPES.has(String(op.orderType))) {
+      return `Узел «${nodeId}», операция #${i + 1}: orderType — один из waste/kgm/other`;
+    }
+    if (
+      op.complaintType !== undefined &&
+      op.complaintType !== null &&
+      !COMPLAINT_TYPES.has(String(op.complaintType))
+    ) {
+      return `Узел «${nodeId}», операция #${i + 1}: complaintType — один из no_pickup/damaged/overflow/other`;
+    }
+  }
+  return null;
+}
 
 export type FlowValidateResult =
   | { ok: true; flow: string }
@@ -170,6 +278,12 @@ export function normalizeFlow(raw: unknown): FlowValidateResult {
       if (typeof data.url !== 'string' || data.url.length > MAX_HTTP_URL) {
         return fail(`Узел «${nodeId}»: data.url — строка до ${MAX_HTTP_URL} символов`);
       }
+    }
+
+    // Узел «Действие»: операции (запросы B24/заявки/переменные) из конструктора
+    if (data.actions !== undefined && data.actions !== null) {
+      const err = validateActions(nodeId, data.actions);
+      if (err) return fail(err);
     }
 
     // IMP-25-28: структурная валидация createOrder (message-узел) — раньше поле
