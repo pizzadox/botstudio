@@ -405,6 +405,27 @@ export default function NodeInspector({
                       }
                     />
                   </div>
+                  {/* Автопередача заявки в CRM Bitrix24: лид создаётся сразу после заявки */}
+                  <div className="flex items-center justify-between rounded-lg border p-3">
+                    <div>
+                      <Label htmlFor="insp-auto-b24" className="text-sm">
+                        В Битрикс24 CRM автоматически
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        Лид создастся сразу — номер в {'{{order.b24_lead}}'}
+                      </p>
+                    </div>
+                    <Switch
+                      id="insp-auto-b24"
+                      aria-label="В Битрикс24 CRM автоматически"
+                      checked={d.createOrder?.autoB24Lead === true}
+                      onCheckedChange={(v) =>
+                        onChange({
+                          createOrder: { ...d.createOrder, autoB24Lead: v },
+                        })
+                      }
+                    />
+                  </div>
                   <p className="text-xs text-muted-foreground">
                     Перед показом сообщения бот создаст заявку с номером — он подставится в {'{{order.number}}'}. Заявка появится в разделе «Заявки» на карте.
                   </p>

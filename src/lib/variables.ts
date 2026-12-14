@@ -39,6 +39,8 @@ export const SYSTEM_VARIABLE_GROUPS: VariableGroup[] = [
       { name: 'order.number', label: 'Номер заявки' },
       { name: 'order.id', label: 'ID заявки' },
       { name: 'order.type', label: 'Тип заявки' },
+      { name: 'order.b24_lead', label: 'ID лида в Битрикс24 (автоотправка)' },
+      { name: 'order.b24_error', label: 'Ошибка отправки в CRM (true/false)' },
       { name: 'order_error', label: 'Ошибка создания (true/false)' },
     ],
   },

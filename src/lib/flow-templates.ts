@@ -19,11 +19,14 @@
 
 // IMP-34-D10: MessageCircleText появился в lucide-react новее 0.525 — здесь ближайший
 //  односемейный MessageSquareText (пузырь с текстовыми строками)
-import { CalendarCheck, Circle, Headset, MessageSquareText, Truck } from 'lucide-react';
+import { CalendarCheck, Circle, Headset, MessageSquareText, MonitorSmartphone, Truck } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Flow, FlowEdge, FlowNode, FlowNodeData, FlowNodeType } from './flow-types';
+// Шаблон «Для сайта» — копия конструктора бота MAX (живой сценарий), генерируется
+// скриптом download/build-site-template.ts (данные, не фабрика)
+import { cloneSiteFlow } from './flow-templates-site';
 
-export type FlowTemplateId = 'universal' | 'tko' | 'booking' | 'faq' | 'empty';
+export type FlowTemplateId = 'site' | 'universal' | 'tko' | 'booking' | 'faq' | 'empty';
 
 export interface FlowTemplateMeta {
   id: FlowTemplateId;
@@ -43,6 +46,14 @@ export interface FlowTemplateMeta {
  * файл остаётся безопасным и для серверных импортёров (flow-engine, API /bots).
  */
 export const FLOW_TEMPLATES: FlowTemplateMeta[] = [
+  {
+    id: 'site',
+    emoji: '🌐',
+    icon: MonitorSmartphone,
+    name: 'Для сайта — заявки и Bitrix24',
+    description:
+      'Полный сценарий из бота MAX: пошаговый сбор данных, заявки сразу в CRM Битрикс24, жалобы, статус заявки, задачи специалистам с ответами в чат.',
+  },
   {
     id: 'universal',
     emoji: '🛟',
@@ -88,6 +99,8 @@ export function isFlowTemplateId(v: unknown): v is FlowTemplateId {
 /** Точка входа: собрать Flow по id шаблона (неизвестный id → universal) */
 export function buildTemplateFlow(id: FlowTemplateId): Flow {
   switch (id) {
+    case 'site':
+      return cloneSiteFlow();
     case 'tko':
       return buildTkoFlow();
     case 'booking':

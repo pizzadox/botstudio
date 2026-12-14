@@ -3,7 +3,8 @@ import { db } from '@/lib/db';
 // IMP-24-BE-04: geocodeAddress/geocodeOrderAddress — геокодинг адреса жалобы;
 // IMP-24-BE-02: parseWishDate — разбор желаемой даты подачи машины
 import { createOrder, geocodeAddress, geocodeOrderAddress, geocodeVerify } from '@/lib/orders';
-import { b24CreateTask, b24FindContactByPhone, b24UpsertContact, findIntegrationForBot, resolveEmployee } from '@/lib/bitrix24-tasks';
+import { b24CreateTask, b24FindContactByPhone, b24UpsertContact, findIntegrationForBot, integrationMeta, resolveEmployee } from '@/lib/bitrix24-tasks';
+import { b24CreateOrUpdateLead, b24LeadStatusId } from '@/lib/bitrix24-rest';
 import { intakeSteps, intakeText, isValidEmail, type IntakeConfig } from '@/lib/intake';
 import { parseWishDate } from '@/lib/wish-date';
 import { inc } from '@/lib/metrics';
@@ -996,6 +997,59 @@ export async function runEngine(
             state.vars['order.type'] = order.type;
             state.vars['order_error'] = 'false'; // IMP-25-13: успех — флаг сброшен
             console.log(`[flow-engine] заявка №${order.number} создана (${order.type})`);
+
+            // Автопередача заявки в CRM Bitrix24 лидом (opt-in createOrder.autoB24Lead).
+            // Не блокирует сценарий: сбой → {{order.b24_error}}='true', {{order.b24_lead}}='';
+            // успех → {{order.b24_lead}} = ID лида и результат пишется в Order (b24LeadId…).
+            if (cfg.autoB24Lead === true) {
+              try {
+                const integration = await findIntegrationForBot(ctx.botId);
+                if (integration) {
+                  const lead = await b24CreateOrUpdateLead(integrationMeta(integration), {
+                    id: order.id,
+                    number: order.number,
+                    type: order.type,
+                    clientName: order.clientName,
+                    phone: order.phone,
+                    city: order.city,
+                    address: order.address,
+                    size: order.size,
+                    wishDate: order.wishDate,
+                    comment: order.comment,
+                    status: order.status,
+                  });
+                  if (lead.ok) {
+                    state.vars['order.b24_lead'] = String(lead.leadId);
+                    state.vars['order.b24_error'] = 'false';
+                    await db.order.update({
+                      where: { id: order.id },
+                      data: {
+                        b24LeadId: lead.leadId,
+                        b24LeadStatus: b24LeadStatusId(order.status),
+                        b24SyncAt: new Date(),
+                        b24Error: null,
+                      },
+                    });
+                    console.log(`[flow-engine] заявка №${order.number} → лид B24 ${lead.leadId}`);
+                  } else {
+                    state.vars['order.b24_lead'] = '';
+                    state.vars['order.b24_error'] = 'true';
+                    await db.order
+                      .update({ where: { id: order.id }, data: { b24Error: lead.error, b24SyncAt: new Date() } })
+                      .catch(() => undefined);
+                    console.error('[flow-engine] авто-лид B24 не создан:', lead.error);
+                  }
+                } else {
+                  state.vars['order.b24_lead'] = '';
+                  state.vars['order.b24_error'] = 'true';
+                  console.warn('[flow-engine] autoB24Lead: интеграция B24 не подключена');
+                }
+              } catch (err) {
+                console.error('[flow-engine] autoB24Lead error:', err);
+                state.vars['order.b24_lead'] = '';
+                state.vars['order.b24_error'] = 'true';
+              }
+            }
           } catch (err) {
             console.error('[flow-engine] createOrder error:', err);
             state.vars['order.number'] = '—';

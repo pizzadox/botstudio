@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   Braces,
   ChevronLeft,
+  LayoutTemplate,
   Loader2,
   MessageSquareText,
   Radio,
@@ -35,6 +36,9 @@ import '@xyflow/react/dist/style.css';
 import { api } from '@/lib/client-api';
 import { NODE_META } from '@/lib/flow-types';
 import type { Flow, FlowNode, FlowNodeData, FlowNodeType } from '@/lib/flow-types';
+// Шаблоны сценариев: реестр карточек для диалога «Шаблоны» в шапке редактора
+import { FLOW_TEMPLATES } from '@/lib/flow-templates';
+import type { FlowTemplateId } from '@/lib/flow-templates';
 import type { BotDetail } from '@/lib/studio-types';
 import { flowNodeTypes, type FlowCardNode } from './flow-node';
 import NodePalette, { NodePaletteStrip } from './node-palette';
@@ -42,7 +46,24 @@ import NodeInspector from './node-inspector';
 import TestChat from './test-chat';
 import { VariableCatalog } from './variable-picker';
 import { Badge } from '@/components/ui/badge';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -234,6 +255,10 @@ function EditorInner({
   const [testOpen, setTestOpen] = useState(false);
   // 5-a: Sheet-справочник переменных (кнопка «Переменные» в шапке редактора)
   const [varsOpen, setVarsOpen] = useState(false);
+  // Шаблоны сценариев: диалог выбора + подтверждение замены текущего сценария
+  const [tplOpen, setTplOpen] = useState(false);
+  const [tplTarget, setTplTarget] = useState<FlowTemplateId | null>(null);
+  const [tplBusy, setTplBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   // IMP-FE21-01: ошибка загрузки сценария — канвас заменяется error-карточкой,
   // автосейв и правки заблокированы, чтобы не перезаписать реальный сценарий пустым
@@ -706,6 +731,41 @@ function EditorInner({
     }
   };
 
+  // Шаблон сценария: замена целиком через POST /api/bots/[id]/template, затем
+  // перезагрузка канваса (новая версия — CAS/кэш обновляются автоматически).
+  const applyTemplate = useCallback(
+    async (templateId: FlowTemplateId) => {
+      setTplBusy(true);
+      // Автосейв старого канваса блокируем: сценарий целиком придёт с сервера
+      loadedRef.current = false;
+      const prevSaveState = saveState;
+      const prevVersion = dirtyVersionRef.current;
+      dirtyVersionRef.current++; // несохранённые правки устарели — автосейв их не отправит
+      setSaveState('saved');
+      try {
+        const res = await api<{ bot?: { updatedAt?: string } }>(`/api/bots/${bot.id}/template`, {
+          method: 'POST',
+          body: JSON.stringify({ templateId }),
+        });
+        if (res.bot?.updatedAt) baseUpdatedAtRef.current = res.bot.updatedAt;
+        setTplOpen(false);
+        setTplTarget(null);
+        loadFlow();
+        const tplName = FLOW_TEMPLATES.find((t) => t.id === templateId)?.name ?? 'Шаблон';
+        toast({ title: 'Шаблон применён', description: `Сценарий заменён на «${tplName}» и сохранён.` });
+      } catch {
+        // Ошибка: канвас остаётся как был — восстанавливаем правки и автосейв
+        loadedRef.current = true;
+        dirtyVersionRef.current++;
+        setSaveState(prevSaveState);
+        toast({ title: 'Не удалось применить шаблон', variant: 'destructive' });
+      } finally {
+        setTplBusy(false);
+      }
+    },
+    [bot.id, loadFlow, saveState, toast]
+  );
+
   const saveIndicator = (
     // IMP-33-05a: live-регион — смена статуса автосохранения («Сохранено»/«Сохранение…»/«Есть
     // изменения») анонсируется скринридером; role="status" имплицирует polite, продублирован явно
@@ -786,6 +846,16 @@ function EditorInner({
           >
             <Braces className="h-4 w-4" aria-hidden />
             Переменные
+          </Button>
+          {/* Шаблоны: применить готовый сценарий к этому боту («использовать и сохранить») */}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setTplOpen(true)}
+            aria-label="Шаблоны сценариев"
+          >
+            <LayoutTemplate className="h-4 w-4" aria-hidden />
+            Шаблоны
           </Button>
           <Button
             size="sm"
@@ -944,6 +1014,76 @@ function EditorInner({
           </div>
         </SheetContent>
       </Sheet>
+
+      {/* Шаблоны сценариев: выбор готового конструктора для этого бота */}
+      <Dialog open={tplOpen} onOpenChange={(o) => !tplBusy && setTplOpen(o)}>
+        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <LayoutTemplate className="h-4 w-4 text-primary" aria-hidden />
+              Шаблоны сценариев
+            </DialogTitle>
+            <DialogDescription>
+              Готовый конструктор заменит текущий сценарий бота и сразу сохранится. Данные
+              клиентов, диалоги и заявки останутся на месте.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {FLOW_TEMPLATES.map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  disabled={tplBusy}
+                  onClick={() => setTplTarget(t.id)}
+                  className="flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                    <Icon className="h-5 w-5" aria-hidden />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium leading-snug">{t.name}</span>
+                    <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                      {t.description}
+                    </span>
+                  </span>
+                  <span className="mt-1 shrink-0 text-xs font-medium text-primary">Использовать</span>
+                </button>
+              );
+            })}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Подтверждение замены сценария шаблоном */}
+      <AlertDialog open={!!tplTarget} onOpenChange={(o) => !o && !tplBusy && setTplTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Использовать «{FLOW_TEMPLATES.find((t) => t.id === tplTarget)?.name ?? 'шаблон'}»?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Текущий сценарий бота будет заменён и сразу сохранён. Восстановить прежний
+              вариант после замены нельзя — верните правки вручную в конструкторе.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={tplBusy}>Отмена</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={tplBusy}
+              onClick={(e) => {
+                // Radix закрывает диалог по умолчанию — держим открытым на время запроса
+                e.preventDefault();
+                if (tplTarget) void applyTemplate(tplTarget);
+              }}
+            >
+              {tplBusy && <Loader2 className="mr-1 h-4 w-4 animate-spin" aria-hidden />}
+              Использовать и сохранить
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Тест-чат (мобильные) */}
       <Sheet open={!isDesktop && testOpen} onOpenChange={setTestOpen}>
