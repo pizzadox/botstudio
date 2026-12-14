@@ -4,6 +4,8 @@ import type { ComponentProps } from 'react';
 import { useEffect, useState } from 'react';
 import {
   Building2,
+  ChevronDown,
+  ChevronUp,
   CircleHelp,
   ClipboardList,
   MessageCircleWarning,
@@ -15,8 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '@/lib/client-api';
-import type { ConditionOp, FlowButton, FlowNode, FlowNodeData } from '@/lib/flow-types';
-import { CONDITION_OP_LABELS, NODE_META } from '@/lib/flow-types';
+import type { ConditionOp, FlowActionOp, FlowActionOpType, FlowButton, FlowNode, FlowNodeData } from '@/lib/flow-types';
+import { CONDITION_OP_LABELS, FLOW_ACTION_LABELS, NODE_META } from '@/lib/flow-types';
 import { NODE_DARK, NODE_ICONS } from './flow-node';
 import VariablePicker from './variable-picker';
 import { Button } from '@/components/ui/button';
@@ -135,6 +137,734 @@ const clampDeadlineDays = (raw: string): number | undefined => {
   return Math.min(365, Math.max(0, Math.trunc(n)));
 };
 
+// ─── Узел «Действие»: редактор операций (запросы B24, заявки, переменные) ─────
+
+/** Поле «имя переменной или шаблон» — инпут с пикером вставки */
+function VarField({
+  id,
+  label,
+  hint,
+  placeholder,
+  value,
+  flowNodes,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  hint?: string;
+  placeholder?: string;
+  value: string;
+  flowNodes: FlowNode[];
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-2">
+        <Label htmlFor={id} className="text-xs font-medium">
+          {label}
+        </Label>
+        <VariablePicker flowNodes={flowNodes} onInsert={(tpl) => onChange(value + tpl)} />
+      </div>
+      <Input
+        id={id}
+        value={value}
+        placeholder={placeholder}
+        onChange={(e) => {
+          // пробелы → «_» для чистых имён переменных; шаблоны {{a}}, {{b}} не трогаем
+          const v = e.target.value;
+          onChange(v.includes('{{') ? v : v.replace(/\s/g, '_'));
+        }}
+        className="font-mono text-xs"
+      />
+      {hint && <p className="text-[11px] leading-tight text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+/** Поле «шаблон текста» — textarea с пикером вставки */
+function TemplateField({
+  id,
+  label,
+  placeholder,
+  rows = 2,
+  value,
+  flowNodes,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  placeholder?: string;
+  rows?: number;
+  value: string;
+  flowNodes: FlowNode[];
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-2">
+        <Label htmlFor={id} className="text-xs font-medium">
+          {label}
+        </Label>
+        <VariablePicker flowNodes={flowNodes} onInsert={(tpl) => onChange(value + tpl)} />
+      </div>
+      <Textarea
+        id={id}
+        rows={rows}
+        value={value}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </div>
+  );
+}
+
+const OP_ADD_ORDER: FlowActionOpType[] = [
+  'set_var',
+  'b24_find_contact',
+  'b24_upsert_contact',
+  'b24_create_task',
+  'create_order',
+  'create_complaint',
+];
+
+/**
+ * Редактор операций узла «Действие»: все запросы (Bitrix24, заявки/жалобы)
+ * и записи в переменные настраиваются здесь — раньше они были зашиты в коде
+ * движка на message/question-узлах. Операции исполняются по порядку; каждая
+ * может писать результаты в настраиваемые переменные (по умолчанию — прежние
+ * имена {{task.id}}, {{order.number}} и т.д.).
+ */
+function ActionOpsEditor({
+  node,
+  flowNodes,
+  onChange,
+  b24,
+  openB24View,
+}: {
+  node: FlowNode;
+  flowNodes: FlowNode[];
+  onChange: (patch: Partial<FlowNodeData>) => void;
+  b24: B24DirectoryState;
+  openB24View: () => void;
+}) {
+  const ops = node.data.actions ?? [];
+
+  const setOps = (next: FlowActionOp[]) => onChange({ actions: next });
+  const updateOp = (id: string, patch: Partial<FlowActionOp>) =>
+    setOps(ops.map((o) => (o.id === id ? { ...o, ...patch } : o)));
+  const removeOp = (id: string) => setOps(ops.filter((o) => o.id !== id));
+  const moveOp = (id: string, dir: -1 | 1) => {
+    const i = ops.findIndex((o) => o.id === id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= ops.length) return;
+    const next = [...ops];
+    [next[i], next[j]] = [next[j]!, next[i]!];
+    setOps(next);
+  };
+  const addOp = (type: FlowActionOpType) =>
+    setOps([...ops, { id: `op_${randomId()}`, type }]);
+
+  const usesB24 = (t: FlowActionOpType) =>
+    t === 'b24_find_contact' || t === 'b24_upsert_contact' || t === 'b24_create_task';
+
+  return (
+    <div className="space-y-3">
+      <div className="glass space-y-3 rounded-xl p-3">
+        <div className="flex items-center gap-2 text-xs font-semibold">
+          <Settings2 className="h-3.5 w-3.5" aria-hidden /> Операции
+          <span className="font-normal text-muted-foreground">
+            · выполняются по порядку перед сообщением
+          </span>
+        </div>
+
+        {ops.length === 0 && (
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Добавьте операции: поиск клиента в Bitrix24 по телефону, создание задачи/заявки,
+            запись переменных — всё настраивается здесь, без кода.
+          </p>
+        )}
+
+        {ops.map((op, idx) => (
+          <div key={op.id} className="space-y-2.5 rounded-lg border bg-card/60 p-2.5">
+            <div className="flex items-center gap-1.5">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-lime-100 text-[10px] font-semibold text-lime-700 dark:bg-lime-500/15 dark:text-lime-300">
+                {idx + 1}
+              </span>
+              <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                {FLOW_ACTION_LABELS[op.type]}
+              </span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                onClick={() => moveOp(op.id, -1)}
+                disabled={idx === 0}
+                aria-label="Операцию выше"
+                title="Операцию выше"
+              >
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                onClick={() => moveOp(op.id, 1)}
+                disabled={idx === ops.length - 1}
+                aria-label="Операцию ниже"
+                title="Операцию ниже"
+              >
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 text-muted-foreground hover:text-destructive"
+                onClick={() => removeOp(op.id)}
+                aria-label="Удалить операцию"
+                title="Удалить операцию"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden />
+              </Button>
+            </div>
+
+            {/* ── Записать переменную ── */}
+            {op.type === 'set_var' && (
+              <>
+                <VarField
+                  id={`${op.id}-name`}
+                  label="Имя переменной"
+                  placeholder="client.city"
+                  value={op.name ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { name: v })}
+                />
+                <TemplateField
+                  id={`${op.id}-value`}
+                  label="Значение (шаблон)"
+                  placeholder="Город: {{client.city}}, выбор: {{menu.size}}"
+                  value={op.value ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { value: v })}
+                />
+              </>
+            )}
+
+            {/* ── B24: найти клиента по телефону ── */}
+            {op.type === 'b24_find_contact' && (
+              <>
+                <VarField
+                  id={`${op.id}-phone`}
+                  label="Телефон (переменная)"
+                  placeholder="client.phone"
+                  value={op.phoneVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { phoneVar: v })}
+                  hint="Пусто → берётся {{client.phone}}"
+                />
+                <VarField
+                  id={`${op.id}-on`}
+                  label="Куда записать имя из CRM"
+                  placeholder="b24.contact_name"
+                  value={op.outNameVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { outNameVar: v })}
+                />
+                <VarField
+                  id={`${op.id}-oc`}
+                  label="Куда записать компанию"
+                  placeholder="b24.company"
+                  value={op.outCompanyVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { outCompanyVar: v })}
+                />
+                <VarField
+                  id={`${op.id}-oid`}
+                  label="Куда записать ID контакта"
+                  placeholder="b24.contact_id"
+                  value={op.outIdVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { outIdVar: v })}
+                />
+              </>
+            )}
+
+            {/* ── B24: создать/обновить контакт ── */}
+            {op.type === 'b24_upsert_contact' && (
+              <>
+                <VarField
+                  id={`${op.id}-n`}
+                  label="Имя (переменная)"
+                  placeholder="client.name"
+                  value={op.nameVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { nameVar: v })}
+                  hint="Пусто → {{client.name}}"
+                />
+                <VarField
+                  id={`${op.id}-p`}
+                  label="Телефон (переменная)"
+                  placeholder="client.phone"
+                  value={op.phoneVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { phoneVar: v })}
+                  hint="Пусто → {{client.phone}}"
+                />
+                <VarField
+                  id={`${op.id}-e`}
+                  label="Почта (переменная)"
+                  placeholder="client.email"
+                  value={op.emailVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { emailVar: v })}
+                  hint="Пусто → {{client.email}}"
+                />
+                <VarField
+                  id={`${op.id}-oid`}
+                  label="ID существующего контакта (переменная)"
+                  placeholder="b24.contact_id"
+                  value={op.outIdVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { outIdVar: v })}
+                  hint="Найденный ранее ID — контакт обновится, а не создастся дублем"
+                />
+              </>
+            )}
+
+            {/* ── B24: создать задачу ── */}
+            {op.type === 'b24_create_task' && (
+              <>
+                <TemplateField
+                  id={`${op.id}-title`}
+                  label="Заголовок задачи"
+                  placeholder="Заявка от {{client.name}}"
+                  value={op.title ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { title: v })}
+                />
+                <TemplateField
+                  id={`${op.id}-desc`}
+                  label="Описание"
+                  placeholder="Телефон: {{client.phone}}\nАдрес: {{order.address}}"
+                  rows={3}
+                  value={op.description ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { description: v })}
+                />
+                {!b24.loading && !b24.connected && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] leading-snug text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+                    Подключите Bitrix24 в разделе интеграции, чтобы выбирать ответственных.{' '}
+                    <button type="button" className="font-semibold underline" onClick={openB24View}>
+                      Открыть раздел Bitrix24
+                    </button>
+                  </div>
+                )}
+                <div className="space-y-1">
+                  <Label htmlFor={`${op.id}-resp`} className="text-xs font-medium">
+                    Ответственный
+                  </Label>
+                  <Select
+                    value={op.responsibleId != null ? String(op.responsibleId) : 'auto'}
+                    onValueChange={(v) =>
+                      updateOp(op.id, { responsibleId: v === 'auto' ? undefined : Number(v) })
+                    }
+                  >
+                    <SelectTrigger id={`${op.id}-resp`} className="text-xs">
+                      <SelectValue placeholder="Ответственный" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">Из переменной (ниже)</SelectItem>
+                      {b24.employees.map((emp) => (
+                        <SelectItem key={emp.b24UserId} value={String(emp.b24UserId)}>
+                          {emp.name}
+                          {emp.position ? ` · ${emp.position}` : ''}
+                        </SelectItem>
+                      ))}
+                      {op.responsibleId != null &&
+                        !b24.employees.some((e) => e.b24UserId === op.responsibleId) && (
+                          <SelectItem value={String(op.responsibleId)}>
+                            Сотрудник #{op.responsibleId} (нет в справочнике)
+                          </SelectItem>
+                        )}
+                    </SelectContent>
+                  </Select>
+                  {b24.loading && <p className="text-[11px] text-muted-foreground">Загружаем справочник…</p>}
+                  {!b24.loading && b24.connected && b24.employees.length === 0 && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Справочник пуст — нажмите «Синхронизировать» в разделе Bitrix24.
+                    </p>
+                  )}
+                  <VarField
+                    id={`${op.id}-respvar`}
+                    label="…или переменная с ответственным"
+                    placeholder="ответственный из меню/вопроса"
+                    value={op.responsibleVar ?? ''}
+                    flowNodes={flowNodes}
+                    onChange={(v) => updateOp(op.id, { responsibleVar: v })}
+                    hint="Имя или ID сотрудника; используется, если выше выбрано «Из переменной»"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <Label htmlFor={`${op.id}-prio`} className="text-xs font-medium">
+                      Приоритет
+                    </Label>
+                    <Select
+                      value={String(op.priority ?? 2)}
+                      onValueChange={(v) =>
+                        updateOp(op.id, { priority: Number(v) as 1 | 2 | 3 })
+                      }
+                    >
+                      <SelectTrigger id={`${op.id}-prio`} className="text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="1">Низкий</SelectItem>
+                        <SelectItem value="2">Средний</SelectItem>
+                        <SelectItem value="3">Высокий</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor={`${op.id}-ddl`} className="text-xs font-medium">
+                      Срок, дней
+                    </Label>
+                    <Input
+                      id={`${op.id}-ddl`}
+                      inputMode="numeric"
+                      placeholder="3"
+                      value={op.deadlineDays ?? ''}
+                      onChange={(e) => {
+                        const t = e.target.value.trim();
+                        if (t === '') return updateOp(op.id, { deadlineDays: undefined });
+                        const n = Number(t);
+                        if (Number.isFinite(n) && n >= 0 && n <= 365) {
+                          updateOp(op.id, { deadlineDays: Math.trunc(n) });
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+                <VarField
+                  id={`${op.id}-cn`}
+                  label="Имя клиента (переменная)"
+                  placeholder="client.name"
+                  value={op.clientNameVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { clientNameVar: v })}
+                  hint="Попадает в описание задачи; пусто → контакт диалога"
+                />
+                <VarField
+                  id={`${op.id}-cp`}
+                  label="Телефон клиента (переменная)"
+                  placeholder="client.phone"
+                  value={op.clientPhoneVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { clientPhoneVar: v })}
+                  hint="Пусто → телефон из intake"
+                />
+                <div className="space-y-2 rounded-lg border border-dashed p-2">
+                  <p className="text-[11px] font-medium text-muted-foreground">Результаты операции</p>
+                  <VarField
+                    id={`${op.id}-tid`}
+                    label="Номер задачи → переменная"
+                    placeholder="task.id"
+                    value={op.outIdVar ?? ''}
+                    flowNodes={flowNodes}
+                    onChange={(v) => updateOp(op.id, { outIdVar: v })}
+                  />
+                  <VarField
+                    id={`${op.id}-tresp`}
+                    label="Ответственный → переменная"
+                    placeholder="task.responsible"
+                    value={op.outResponsibleVar ?? ''}
+                    flowNodes={flowNodes}
+                    onChange={(v) => updateOp(op.id, { outResponsibleVar: v })}
+                  />
+                  <VarField
+                    id={`${op.id}-tlink`}
+                    label="Ссылка на задачу → переменная"
+                    placeholder="task.link"
+                    value={op.outLinkVar ?? ''}
+                    flowNodes={flowNodes}
+                    onChange={(v) => updateOp(op.id, { outLinkVar: v })}
+                  />
+                  <VarField
+                    id={`${op.id}-terr`}
+                    label="Флаг ошибки → переменная"
+                    placeholder="task_error"
+                    value={op.outErrorVar ?? ''}
+                    flowNodes={flowNodes}
+                    onChange={(v) => updateOp(op.id, { outErrorVar: v })}
+                    hint="«true»/«false» — ветвьте условием после узла"
+                  />
+                </div>
+              </>
+            )}
+
+            {/* ── Создать заявку ── */}
+            {op.type === 'create_order' && (
+              <>
+                <div className="space-y-1">
+                  <Label htmlFor={`${op.id}-otype`} className="text-xs font-medium">
+                    Тип заявки
+                  </Label>
+                  <Select
+                    value={op.orderType ?? 'waste'}
+                    onValueChange={(v) =>
+                      updateOp(op.id, { orderType: v as 'waste' | 'kgm' | 'other' })
+                    }
+                  >
+                    <SelectTrigger id={`${op.id}-otype`} className="text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="waste">Вывоз отходов</SelectItem>
+                      <SelectItem value="kgm">КГМ</SelectItem>
+                      <SelectItem value="other">Другое</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <VarField
+                  id={`${op.id}-on`}
+                  label="Имя клиента (переменная)"
+                  placeholder="client.name"
+                  value={op.clientNameVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { clientNameVar: v })}
+                />
+                <VarField
+                  id={`${op.id}-op`}
+                  label="Телефон (переменная)"
+                  placeholder="client.phone"
+                  value={op.clientPhoneVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { clientPhoneVar: v })}
+                  hint="Пусто → телефон из intake"
+                />
+                <VarField
+                  id={`${op.id}-ocity`}
+                  label="Город (переменная)"
+                  placeholder="client.city"
+                  value={op.cityVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { cityVar: v })}
+                />
+                <VarField
+                  id={`${op.id}-oaddr`}
+                  label="Адрес (переменная или шаблон)"
+                  placeholder="{{city}}, {{street}}"
+                  value={op.addressVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { addressVar: v })}
+                  hint="Полный адрес нужен для карты"
+                />
+                <VarField
+                  id={`${op.id}-osize`}
+                  label="Состав/объём (переменная)"
+                  placeholder="menu.size"
+                  value={op.sizeVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { sizeVar: v })}
+                />
+                <VarField
+                  id={`${op.id}-odate`}
+                  label="Желаемая дата (переменная)"
+                  placeholder="client.when"
+                  value={op.dateVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { dateVar: v })}
+                  hint="«завтра», «23.10» — распознаётся автоматически"
+                />
+                <TemplateField
+                  id={`${op.id}-ocomment`}
+                  label="Комментарий (шаблон)"
+                  placeholder="Из чата: {{client.comment}}"
+                  value={op.comment ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { comment: v })}
+                />
+                <div className="flex items-center justify-between rounded-lg border px-2.5 py-2">
+                  <Label htmlFor={`${op.id}-ocrew`} className="text-xs font-medium leading-snug">
+                    Назначить экипаж по городу
+                  </Label>
+                  <Switch
+                    id={`${op.id}-ocrew`}
+                    checked={op.autoAssignCrew === true}
+                    onCheckedChange={(v) => updateOp(op.id, { autoAssignCrew: v })}
+                  />
+                </div>
+                <div className="flex items-center justify-between rounded-lg border px-2.5 py-2">
+                  <Label htmlFor={`${op.id}-olead`} className="text-xs font-medium leading-snug">
+                    Отправить лидом в Bitrix24
+                    <span className="block text-[11px] font-normal text-muted-foreground">
+                      ID лида → {'{{order.b24_lead}}'}
+                    </span>
+                  </Label>
+                  <Switch
+                    id={`${op.id}-olead`}
+                    checked={op.autoB24Lead === true}
+                    onCheckedChange={(v) => updateOp(op.id, { autoB24Lead: v })}
+                  />
+                </div>
+                <div className="space-y-2 rounded-lg border border-dashed p-2">
+                  <p className="text-[11px] font-medium text-muted-foreground">Результаты операции</p>
+                  <VarField
+                    id={`${op.id}-onum`}
+                    label="Номер заявки → переменная"
+                    placeholder="order.number"
+                    value={op.outNumberVar ?? ''}
+                    flowNodes={flowNodes}
+                    onChange={(v) => updateOp(op.id, { outNumberVar: v })}
+                  />
+                  <VarField
+                    id={`${op.id}-oid`}
+                    label="ID заявки → переменная"
+                    placeholder="order.id"
+                    value={op.outIdVar ?? ''}
+                    flowNodes={flowNodes}
+                    onChange={(v) => updateOp(op.id, { outIdVar: v })}
+                  />
+                  <VarField
+                    id={`${op.id}-oerr`}
+                    label="Флаг ошибки → переменная"
+                    placeholder="order_error"
+                    value={op.outErrorVar ?? ''}
+                    flowNodes={flowNodes}
+                    onChange={(v) => updateOp(op.id, { outErrorVar: v })}
+                  />
+                </div>
+              </>
+            )}
+
+            {/* ── Зарегистрировать жалобу ── */}
+            {op.type === 'create_complaint' && (
+              <>
+                <div className="space-y-1">
+                  <Label htmlFor={`${op.id}-ctype`} className="text-xs font-medium">
+                    Тип жалобы
+                  </Label>
+                  <Select
+                    value={op.complaintType ?? 'other'}
+                    onValueChange={(v) =>
+                      updateOp(op.id, {
+                        complaintType: v as 'no_pickup' | 'damaged' | 'overflow' | 'other',
+                      })
+                    }
+                  >
+                    <SelectTrigger id={`${op.id}-ctype`} className="text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="no_pickup">Не вывезли</SelectItem>
+                      <SelectItem value="damaged">Повреждён контейнер</SelectItem>
+                      <SelectItem value="overflow">Переполнена площадка</SelectItem>
+                      <SelectItem value="other">Другое</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <VarField
+                  id={`${op.id}-ctypevar`}
+                  label="…или тип из переменной (по ключевым словам)"
+                  placeholder="menu.complaint"
+                  value={op.typeVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { typeVar: v })}
+                  hint="«вывез/поврежд/переполн» распознаются автоматически"
+                />
+                <VarField
+                  id={`${op.id}-cdesc`}
+                  label="Описание (переменная)"
+                  placeholder="client.complaint_text"
+                  value={op.descriptionVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { descriptionVar: v })}
+                  hint="Пусто → текст узла"
+                />
+                <VarField
+                  id={`${op.id}-cwhen`}
+                  label="Когда произошло (переменная)"
+                  placeholder="client.when"
+                  value={op.whenVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { whenVar: v })}
+                />
+                <VarField
+                  id={`${op.id}-caddr`}
+                  label="Адрес инцидента (переменная)"
+                  placeholder="client.address"
+                  value={op.addressVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { addressVar: v })}
+                  hint="Пусто → адрес последней заявки диалога"
+                />
+                <VarField
+                  id={`${op.id}-ccity`}
+                  label="Город (для геокодинга)"
+                  placeholder="client.city"
+                  value={op.cityVar ?? ''}
+                  flowNodes={flowNodes}
+                  onChange={(v) => updateOp(op.id, { cityVar: v })}
+                />
+                <div className="space-y-2 rounded-lg border border-dashed p-2">
+                  <p className="text-[11px] font-medium text-muted-foreground">Результаты операции</p>
+                  <VarField
+                    id={`${op.id}-cnum`}
+                    label="Номер жалобы → переменная"
+                    placeholder="complaint.number"
+                    value={op.outNumberVar ?? ''}
+                    flowNodes={flowNodes}
+                    onChange={(v) => updateOp(op.id, { outNumberVar: v })}
+                  />
+                  <VarField
+                    id={`${op.id}-cid`}
+                    label="ID жалобы → переменная"
+                    placeholder="complaint.id"
+                    value={op.outIdVar ?? ''}
+                    flowNodes={flowNodes}
+                    onChange={(v) => updateOp(op.id, { outIdVar: v })}
+                  />
+                  <VarField
+                    id={`${op.id}-cerr`}
+                    label="Флаг ошибки → переменная"
+                    placeholder="complaint_error"
+                    value={op.outErrorVar ?? ''}
+                    flowNodes={flowNodes}
+                    onChange={(v) => updateOp(op.id, { outErrorVar: v })}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        ))}
+
+        {ops.some((o) => usesB24(o.type)) && !b24.loading && !b24.connected && (
+          <p className="text-[11px] leading-snug text-muted-foreground">
+            Операции Bitrix24 требуют подключённой интеграции (раздел Bitrix24).
+          </p>
+        )}
+
+        {/* Добавление операции */}
+        <div className="space-y-1">
+          <Label className="text-xs font-medium">Добавить операцию</Label>
+          <div className="grid gap-1.5">
+            {OP_ADD_ORDER.map((t) => (
+              <Button
+                key={t}
+                variant="outline"
+                size="sm"
+                className="justify-start text-xs"
+                onClick={() => addOp(t)}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden /> {FLOW_ACTION_LABELS[t]}
+              </Button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function NodeInspector({
   node,
   flowNodes,
@@ -152,9 +882,10 @@ export default function NodeInspector({
   const meta = NODE_META[node.type];
   const Icon = NODE_ICONS[node.type];
   const d = node.data;
-  // 9-a: справочник Bitrix24 нужен только на message-узле (секция «Задача Bitrix24»)
+  // 9-a: справочник Bitrix24 нужен на message-узле (секция «Задача Bitrix24»)
+  // и на узле «Действие» (операция «B24: создать задачу»)
   const isMessage = node.type === 'message';
-  const b24 = useB24Directory(isMessage);
+  const b24 = useB24Directory(isMessage || node.type === 'action');
 
   // 9-a: «Подключите Bitrix24» — инспектор не знает о навигации; тот же window-event,
   // что bstudio:open-orders (слушатель в app-root → setView('b24')). На мобиле шит закрываем.
@@ -212,12 +943,16 @@ export default function NodeInspector({
             />
           </div>
 
-          {(node.type === 'message' || node.type === 'question' || node.type === 'handoff') && (
+          {(node.type === 'message' || node.type === 'question' || node.type === 'handoff' || node.type === 'action') && (
             <div className="space-y-2">
               {/* 5-a: пикер переменных в строке Label — вставка в конец текста */}
               <div className="flex items-center justify-between gap-2">
                 <Label htmlFor="insp-text" className="text-xs font-medium">
-                  {node.type === 'question' ? 'Текст вопроса' : 'Текст сообщения'}
+                  {node.type === 'question'
+                    ? 'Текст вопроса'
+                    : node.type === 'action'
+                      ? 'Сообщение после действий (необязательно)'
+                      : 'Текст сообщения'}
                 </Label>
                 <VariablePicker
                   flowNodes={flowNodes}
@@ -227,11 +962,25 @@ export default function NodeInspector({
               <BoundedTextarea
                 id="insp-text"
                 rows={4}
-                placeholder="Что напечатать пользователю? Можно использовать {{переменная}}"
+                placeholder={
+                  node.type === 'action'
+                    ? 'Необязательно: текст после выполнения операций. Доступны результаты — {{task.id}}, {{order.number}}…'
+                    : 'Что напечатать пользователю? Можно использовать {{переменная}}'
+                }
                 value={d.text ?? ''}
                 onChange={(e) => onChange({ text: e.target.value })}
               />
             </div>
+          )}
+
+          {node.type === 'action' && (
+            <ActionOpsEditor
+              node={node}
+              flowNodes={flowNodes}
+              onChange={onChange}
+              b24={b24}
+              openB24View={openB24View}
+            />
           )}
 
           {node.type === 'message' && (

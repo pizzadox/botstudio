@@ -11,6 +11,7 @@ import {
   MessageSquare,
   Sparkles,
   Timer,
+  Workflow,
   Zap,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -27,6 +28,7 @@ export const NODE_ICONS: Record<FlowNodeType, LucideIcon> = {
   condition: GitBranch,
   ai: Sparkles,
   http: Globe,
+  action: Workflow,
   delay: Timer,
   handoff: Headset,
   end: FlagTriangleRight,
@@ -44,6 +46,7 @@ export const NODE_DARK: Record<FlowNodeType, { bg: string; text: string }> = {
   condition: { bg: 'dark:bg-orange-500/15', text: 'dark:text-orange-300' },
   ai: { bg: 'dark:bg-violet-500/15', text: 'dark:text-violet-300' },
   http: { bg: 'dark:bg-fuchsia-500/15', text: 'dark:text-fuchsia-300' },
+  action: { bg: 'dark:bg-lime-500/15', text: 'dark:text-lime-300' },
   delay: { bg: 'dark:bg-slate-500/20', text: 'dark:text-slate-300' },
   handoff: { bg: 'dark:bg-rose-500/15', text: 'dark:text-rose-300' },
   end: { bg: 'dark:bg-slate-500/20', text: 'dark:text-slate-300' },
@@ -56,6 +59,16 @@ export interface FlowCardData extends Record<string, unknown> {
 export type FlowCardNode = Node<FlowCardData, 'flowCard'>;
 
 const HANDLE_CLS = '!h-3 !w-3 !rounded-full !border-2 !border-background';
+
+/** Короткие подписи операций для карточки узла «Действие» */
+const ACTION_OP_SHORT: Record<string, string> = {
+  set_var: 'переменная',
+  b24_find_contact: 'B24: поиск',
+  b24_upsert_contact: 'B24: контакт',
+  b24_create_task: 'B24: задача',
+  create_order: 'заявка',
+  create_complaint: 'жалоба',
+};
 
 /**
  * IMP-F22: memo — при наборе текста в инспекторе (или drag'е одного узла) ReactFlow
@@ -77,6 +90,8 @@ export const FlowCard = memo(function FlowCard({ data, selected }: NodeProps<Flo
         return !node.data.text?.trim();
       case 'http':
         return !node.data.url?.trim();
+      case 'action':
+        return (node.data.actions ?? []).length === 0;
       default:
         return false;
     }
@@ -94,6 +109,11 @@ export const FlowCard = memo(function FlowCard({ data, selected }: NodeProps<Flo
         return node.data.prompt ? `✨ ${node.data.prompt}` : 'Ответ нейросети';
       case 'http':
         return node.data.url ?? null;
+      case 'action': {
+        const ops = node.data.actions ?? [];
+        if (ops.length === 0) return 'Операции не заданы';
+        return ops.map((o) => ACTION_OP_SHORT[o.type] ?? o.type).join(' · ');
+      }
       case 'condition': {
         const c = node.data.condition;
         return c ? `${c.left} ${c.op} ${c.right}` : null;
@@ -185,7 +205,12 @@ export const FlowCard = memo(function FlowCard({ data, selected }: NodeProps<Flo
             → {`{{${node.data.variable}}}`}
           </span>
         )}
-        {node.type === 'ai' && (
+        {node.type === 'action' && (node.data.actions ?? []).length > 0 && (
+        <span className="inline-block rounded-full border border-lime-200 bg-lime-50 px-1.5 py-0.5 text-[10px] leading-tight text-lime-700 dark:border-lime-500/30 dark:bg-lime-500/15 dark:text-lime-300">
+          ⚙ операций: {(node.data.actions ?? []).length}
+        </span>
+      )}
+      {node.type === 'ai' && (
           <span className="inline-block rounded-full border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] leading-tight text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-300">
             {node.data.useMemory !== false ? 'с памятью' : 'без памяти'}
           </span>
@@ -195,14 +220,24 @@ export const FlowCard = memo(function FlowCard({ data, selected }: NodeProps<Flo
       {/* Исходящие коннекторы */}
       {node.type === 'buttons' &&
         buttons.map((b, i) => (
-          <Handle
-            key={b.id}
-            id={b.id}
-            type="source"
-            position={Position.Bottom}
-            style={{ left: `${((i + 1) / (buttons.length + 1)) * 100}%` }}
-            className={cn(HANDLE_CLS, '!bg-amber-500', '-bottom-1.5')}
-          />
+          <div key={b.id}>
+            <Handle
+              id={b.id}
+              type="source"
+              position={Position.Bottom}
+              style={{ left: `${((i + 1) / (buttons.length + 1)) * 100}%` }}
+              className={cn(HANDLE_CLS, '!h-4 !w-4 !bg-amber-500', '-bottom-1.5')}
+            />
+            {/* подпись точки = текст кнопки: видно, какой ответ куда ведёт */}
+            <span
+              aria-hidden="true"
+              title={b.text}
+              className="pointer-events-none absolute -bottom-[21px] max-w-[76px] -translate-x-1/2 truncate text-[8px] leading-none text-muted-foreground"
+              style={{ left: `${((i + 1) / (buttons.length + 1)) * 100}%` }}
+            >
+              {b.text}
+            </span>
+          </div>
         ))}
       {isCondition && (
         <>

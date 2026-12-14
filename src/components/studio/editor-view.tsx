@@ -41,6 +41,7 @@ import { FLOW_TEMPLATES } from '@/lib/flow-templates';
 import type { FlowTemplateId } from '@/lib/flow-templates';
 import type { BotDetail } from '@/lib/studio-types';
 import { flowNodeTypes, type FlowCardNode } from './flow-node';
+import { flowEdgeTypes } from './flow-edge';
 import NodePalette, { NodePaletteStrip } from './node-palette';
 import NodeInspector from './node-inspector';
 import TestChat from './test-chat';
@@ -149,6 +150,7 @@ const NODE_COLOR_MAP: Record<string, string> = {
   condition: '#f97316',
   ai: '#8b5cf6',
   http: '#d946ef',
+  action: '#65a30d',
   delay: '#64748b',
   handoff: '#f43f5e',
   end: '#64748b',
@@ -318,6 +320,7 @@ function EditorInner({
             target: e.target,
             sourceHandle: e.sourceHandle ?? undefined,
             targetHandle: e.targetHandle ?? undefined,
+            type: 'flowEdge' as const,
             markerEnd: { type: MarkerType.ArrowClosed },
           }))
         );
@@ -349,6 +352,33 @@ function EditorInner({
     setLoadError(null);
     loadFlow();
   }, [loadFlow]);
+
+  // Подписи рёбер: текст кнопки-источника (узел «Кнопки») или «да»/«нет»
+  // (условие) — видно, какая точка к какому ответу ведёт. Пересчитываются
+  // при изменении узлов (переименовали кнопку — подпись на связи обновится);
+  // подпись — производные данные, они не помечают сценарий «грязным» и
+  // не сохраняются в JSON (buildFlow их отбрасывает).
+  useEffect(() => {
+    setEdges((eds) => {
+      let changed = false;
+      const next = eds.map((e) => {
+        const src = nodes.find((n) => n.id === e.source);
+        let label: string | undefined;
+        if (src?.data.node.type === 'buttons' && e.sourceHandle) {
+          label = src.data.node.data.buttons?.find((b) => b.id === e.sourceHandle)?.text;
+        } else if (src?.data.node.type === 'condition') {
+          label = e.sourceHandle === 'yes' ? 'да' : e.sourceHandle === 'no' ? 'нет' : undefined;
+        }
+        const cur = (e.data as { label?: string } | undefined)?.label;
+        if ((cur ?? '') !== (label ?? '')) {
+          changed = true;
+          return { ...e, data: { ...(e.data as object), label } };
+        }
+        return e;
+      });
+      return changed ? next : eds;
+    });
+  }, [nodes, setEdges]);
 
   // Помечаем сценарий «грязным»: версия + статус (IMP-34-FE01)
   const markDirty = useCallback(() => {
@@ -535,6 +565,7 @@ function EditorInner({
           {
             ...c,
             id: `e_${Math.random().toString(36).slice(2, 10)}`,
+            type: 'flowEdge' as const,
             markerEnd: { type: MarkerType.ArrowClosed },
           } as Edge,
         ];
@@ -902,13 +933,14 @@ function EditorInner({
                 e.dataTransfer.dropEffect = 'move';
               }}
               nodeTypes={flowNodeTypes}
+              edgeTypes={flowEdgeTypes}
               onNodeClick={onNodeClick}
               onPaneClick={() => setSelectedId(null)}
               nodesDraggable={!isTouch}
               // порог drag: микросвайп не должен дёргать карточку (актуально на мобиле)
               nodeDragThreshold={8}
               isValidConnection={isValidConnection}
-              deleteKeyCode={['Delete']}
+              deleteKeyCode={['Delete', 'Backspace']}
               snapToGrid
               snapGrid={[16, 16]}
               fitView
