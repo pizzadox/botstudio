@@ -3732,3 +3732,25 @@ Task: «не входит и нет данных по ботам, найди в�
 Проверено: POST /api/auth/login admin/admin → 200; GET /api/bots → Демо-бот
 (1 канал, 2 диалога); demo → 401. Rate-limit: TRUST_PROXY не задан, потолок 20/15
 мин — блокировки нет. dev.log чист.
+
+---
+Task ID: b24-tasks-crm
+Agent: основной (интеграция задач Bitrix24) + 9-a (UI)
+Task: интеграция Bitrix24 — задачи ответственным, опознание клиента из CRM, обратная связь в чат; фикс мобильного конструктора.
+
+Сделано:
+- Мобильный конструктор: nodesDraggable={!isTouch} (pointer: coarse) + nodeDragThreshold=8 — свайп по карточке панорамирует канвас вместо drag узла (browser-verified: viewport translate изменился, узел на месте).
+- Схема: B24Integration / B24Employee (pinned) / B24Task (курсор lastCommentId, completionDelivered, completedAt).
+- src/lib/bitrix24-tasks.ts: integrationMeta, findIntegrationForBot, b24SyncEmployees (ПАГИНАЦИЯ user.get по 50 — иначе 182 Лебедев не попадал), resolveEmployee, b24CreateTask (tasks.task.add), b24GetTaskStatus, b24TaskComments (task.commentitem.getlist), b24AddTaskComment, b24FindContactByPhone (crm.contact.list + crm.company.get).
+- Флоу: data.createTask на message-узле ({{task.id}}/{{task.responsible}}/{{task.link}}/{{task_error}}), data.lookupB24 на question (CRM по телефону → {{b24.contact_name}}/{{b24.company}} + контакт диалога).
+- Поллер b24-task-poller (60 с, instrumentation): новые комментарии → «💬 Ответ по задаче», статус 5 → «✅ … выполнена» (role bot, nodeId __b24task + deliverTextToConversation).
+- API: /api/b24/integration (GET/POST/DELETE + проверка scope task/user), /sync, /employees (GET/PUT pin), /tasks.
+- UI (9-a): вью «Bitrix24» (подключение/сотрудники/задачи), инспектор: секция «Задача Bitrix24» + Switch «Искать клиента в CRM» (на question с validate=phone).
+- Подключён живой вебхук b24-qws3km (владелец — id 42 Колесниченко М.В.), синхронизировано 61 сотрудник, закреплены 42 Колесниченко и 182 Лебедев.
+- Тестовый бот «B24 · Задачи и CRM» (web-канал, опубликован) с E2E-сценарием.
+
+E2E проверено (живой портал): телефон +79021479058 → клиент опознан в CRM («Гурков Владимир Валерьевич», компания «Киммерия») → задача №3152 создана на Лебедеве Э. (182), клиент уведомлён в чате → завершение задачи → «✅ Задача … выполнена» доставлено клиенту.
+
+Нюанс портала: task.commentitem.add через вебхук создаёт «фантомные» комментарии (ID есть, в списке не видны) — старый API. Комментарии из интерфейса Bitrix видны (как у задачи #10) — обратная связь по комментариям работает для реальных ответов сотрудников. Для прямой публикации в чат открытых линий B24 нужен вебхук со scope im/imbot.
+
+Что нужно от пользователя: (1) чтобы ответ сотрудника приходил в чат — прокомментировать задачу в интерфейсе Bitrix24 (REST-комментарии фантомные); (2) для публикации ответов прямо в чат Bitrix24 (открытые линии) — создать исходящий вебхук с правами «Чат-боты» (imbot) и «Чаты и уведомления» (im) и подключить канал в разделе «Каналы».

@@ -236,6 +236,10 @@ function EditorInner({
   const isDesktop = useMediaQuery('(min-width: 1024px)');
   // IMP-34-D11: боковой инспектор и «широкая» раскладка — от lg (1024), не от 1440
   const isWide = useMediaQuery('(min-width: 1024px)');
+  // ФИКС-МОБИЛКА: на сенсорных экранах перетаскивание узлов отключено — свайп
+  // по карточке панорамирует канвас (иначе жест «умирал» в drag узла), тап по
+  // карточке по-прежнему открывает инспектор.
+  const isTouch = useMediaQuery('(pointer: coarse)');
   // IMP-34-FE01: версия «грязного» состояния — инкремент на каждую правку контента.
   // saveNow снимает версию до PUT и по завершении понимает, были ли правки во время
   // запроса: если да — сценарий снова «unsaved» (автосейв перезапустится), иначе «saved».
@@ -797,6 +801,9 @@ function EditorInner({
               nodeTypes={flowNodeTypes}
               onNodeClick={onNodeClick}
               onPaneClick={() => setSelectedId(null)}
+              nodesDraggable={!isTouch}
+              // порог drag: микросвайп не должен дёргать карточку (актуально на мобиле)
+              nodeDragThreshold={8}
               isValidConnection={isValidConnection}
               deleteKeyCode={['Delete']}
               snapToGrid

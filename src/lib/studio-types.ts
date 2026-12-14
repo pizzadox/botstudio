@@ -92,11 +92,13 @@ export interface ChatMessage {
 }
 
 // IMP-23-TAB-01: вкладки «Обращения» и «Реестр КП» (волна 23)
+// 9-a: + 'b24' — интеграция Bitrix24 (задачи/сотрудники/CRM), уровень аккаунта
 export type ViewKey =
   | 'dashboard'
   | 'editor'
   | 'ai'
   | 'channels'
+  | 'b24'
   | 'inbox'
   | 'orders'
   | 'complaints'

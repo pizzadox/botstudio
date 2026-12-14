@@ -19,6 +19,11 @@ export async function register(): Promise<void> {
   const { startB24Poller } = await import('./lib/bitrix24-poller');
   startB24Poller();
 
+  // Обратная связь по задачам Bitrix24: комментарии сотрудников и завершение
+  // задачи доставляются клиенту в чат его диалога.
+  const { startB24TaskPoller } = await import('./lib/bitrix24-task-poller');
+  startB24TaskPoller();
+
   // Периодическая чистка протухших сессий — раз в час.
   // (Сессии удаляются лениво при проверке авторизации, но мёртвые сессии
   // «повисают» в БД навсегда, если пользователь больше не заходит.)

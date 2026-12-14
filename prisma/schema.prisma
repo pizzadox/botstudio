@@ -16,6 +16,7 @@ model User {
   updatedAt DateTime @updatedAt
   sessions  Session[]
   bots      Bot[]
+  b24Integrations B24Integration[]
 }
 
 model Session {
@@ -48,6 +49,8 @@ model Bot {
   orders        Order[]
   /// Жалобы клиентов (не вывезли / повреждён контейнер / переполнена площадка / другая)
   complaints    Complaint[]
+  /// Задачи Bitrix24, созданные из флоу этого бота
+  b24Tasks      B24Task[]
   /// IMP-24: экипажи (бригады) для назначения на заявки
   crews         Crew[]
   /// Реестр КП (контейнерных площадок), загруженный из MyTKO — «все возможные КОДЫ КП»
@@ -287,4 +290,75 @@ model KnowledgeItem {
   updatedAt DateTime @updatedAt
 
   @@index([botId])
+}
+
+// ─── Интеграция Bitrix24: задачи, сотрудники, опознание клиента из CRM ────────
+
+/// Подключение портала Bitrix24 на уровне аккаунта (исходящий вебхук с правами task/user/crm).
+model B24Integration {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  portal      String
+  /// ID пользователя портала, от чьего имени действует вебхук (например 42)
+  restUserId  String
+  /// Секретная часть URL вебхука — наружу не отдаётся
+  webhookCode String
+  label       String?
+  active      Boolean  @default(true)
+  lastStatus  String?
+  lastSyncAt  DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  employees B24Employee[]
+  tasks     B24Task[]
+
+  @@unique([userId, portal])
+}
+
+/// Сотрудник портала (справочник ответственных для задач); синхронизируется из user.get
+model B24Employee {
+  id            String   @id @default(cuid())
+  integrationId String
+  integration   B24Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  b24UserId     Int
+  name          String
+  position      String?
+  /// Закреплён в палитре «Ответственный» в конструкторе
+  pinned        Boolean  @default(false)
+  active        Boolean  @default(true)
+  updatedAt     DateTime @updatedAt
+
+  @@unique([integrationId, b24UserId])
+}
+
+/// Задача Bitrix24, созданная из флоу бота; обратная связь — комментарии и завершение
+model B24Task {
+  id               String   @id @default(cuid())
+  integrationId    String
+  integration      B24Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  /// ID задачи на портале
+  taskId           Int
+  title            String
+  /// Статус задачи на портале (2=ждёт выполнения, 3=в работе, 4=ждёт контроля, 5=завершена)
+  status           String   @default("2")
+  responsibleUserId Int
+  responsibleName  String
+  botId            String?
+  conversationId   String?
+  orderId          String?
+  /// ID последнего доставленного клиенту комментария (курсор обратной связи)
+  lastCommentId    Int      @default(0)
+  /// Признак «завершение уже доставлено клиенту»
+  completionDelivered Boolean @default(false)
+  /// Момент завершения задачи на портале (по данным поллера)
+  completedAt      DateTime?
+  taskUrl          String?
+  bot              Bot?      @relation(fields: [botId], references: [id], onDelete: SetNull)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([integrationId, taskId])
+  @@index([integrationId, status])
 }

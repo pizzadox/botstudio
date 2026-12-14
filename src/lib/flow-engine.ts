@@ -3,6 +3,7 @@ import { db } from '@/lib/db';
 // IMP-24-BE-04: geocodeAddress/geocodeOrderAddress — геокодинг адреса жалобы;
 // IMP-24-BE-02: parseWishDate — разбор желаемой даты подачи машины
 import { createOrder, geocodeAddress, geocodeOrderAddress, geocodeVerify } from '@/lib/orders';
+import { b24CreateTask, b24FindContactByPhone, findIntegrationForBot, resolveEmployee } from '@/lib/bitrix24-tasks';
 import { parseWishDate } from '@/lib/wish-date';
 import { inc } from '@/lib/metrics';
 // IMP-30-01: дефолтный сценарий нового бота собирается фабрикой шаблонов
@@ -638,6 +639,33 @@ export async function runEngine(
         }
         const v = node.data.variable?.trim() || 'answer';
         state.vars[v] = input;
+        // Опознание клиента из CRM Bitrix24: после сохранения телефона ищем контакт
+        // (crm.contact.list по PHONE) → {{b24.contact_name}} и {{b24.company}}.
+        // Ошибка/таймаут не ломает сценарий — переменные просто останутся пустыми.
+        if (node.data.lookupB24 && ctx?.botId) {
+          try {
+            const integration = await findIntegrationForBot(ctx.botId);
+            if (integration) {
+              const contact = await b24FindContactByPhone(integration, input);
+              if (contact) {
+                state.vars['b24.contact_name'] = contact.name;
+                state.vars['b24.company'] = contact.companyName ?? '';
+                if (ctx.conversationId) {
+                  await db.conversation.update({
+                    where: { id: ctx.conversationId },
+                    data: { contact: contact.name.slice(0, 200) },
+                  });
+                }
+                console.log(`[flow-engine] клиент опознан в CRM: ${contact.name} (#${contact.contactId})`);
+              } else {
+                state.vars['b24.contact_name'] = '';
+                state.vars['b24.company'] = '';
+              }
+            }
+          } catch (err) {
+            console.error('[flow-engine] lookupB24 error:', err);
+          }
+        }
         state.history.push({ role: 'user', text: input });
         state.waiting = 'none';
         lastInput = '';
@@ -898,6 +926,72 @@ export async function runEngine(
             state.vars['complaint.number'] = '—';
             // IMP-25-13: флаг ошибки — сценарист может завести условие на извинение
             state.vars['complaint_error'] = 'true';
+          }
+        }
+        // Задача Bitrix24: ответственному из справочника сотрудников портала.
+        // Создаётся перед показом текста узла → в тексте доступны {{task.id}},
+        // {{task.responsible}}, {{task.link}}. Связка с диалогом — для обратной
+        // связи (комментарии и завершение уходят клиенту в чат через поллер).
+        if (node.data.createTask && ctx?.botId) {
+          try {
+            const ct = node.data.createTask;
+            const integration = await findIntegrationForBot(ctx.botId);
+            if (!integration) {
+              throw new Error('интеграция Bitrix24 не подключена');
+            }
+            // Ответственный: ID из конфигурации или переменная (имя/ID сотрудника)
+            let employee =
+              ct.responsibleId !== undefined
+                ? await resolveEmployee(integration, ct.responsibleId)
+                : null;
+            if (!employee && ct.responsibleVar?.trim()) {
+              const ref = pick(ct.responsibleVar);
+              if (ref) employee = await resolveEmployee(integration, ref);
+            }
+            if (!employee) {
+              throw new Error('ответственный не найден в справочнике сотрудников');
+            }
+            const created = await b24CreateTask(integration, {
+              title: ct.title ? interpolate(ct.title, state.vars) : 'Задача от бота',
+              description: ct.description ? interpolate(ct.description, state.vars) : '',
+              responsibleId: employee.b24UserId,
+              responsibleName: employee.name,
+              priority: ct.priority ?? 2,
+              deadlineDays: ct.deadlineDays,
+              clientName: ct.clientNameVar ? pick(ct.clientNameVar) || effectiveContact : effectiveContact,
+              clientPhone: ct.clientPhoneVar ? pick(ct.clientPhoneVar) : null,
+              contextLine: ctx.conversationId
+                ? `Диалог в студии: /inbox?conversation=${ctx.conversationId}`
+                : null,
+            });
+            if (!created.ok || !created.taskId) {
+              throw new Error(created.error ?? 'портал не вернул ID задачи');
+            }
+            await db.b24Task.create({
+              data: {
+                integrationId: integration.id,
+                taskId: created.taskId,
+                title: ct.title ? interpolate(ct.title, state.vars) : 'Задача от бота',
+                responsibleUserId: employee.b24UserId,
+                responsibleName: employee.name,
+                botId: ctx.botId,
+                conversationId: ctx.conversationId ?? null,
+                orderId: state.vars['order.id'] || null,
+                taskUrl: created.taskUrl ?? null,
+              },
+            });
+            state.vars['task.id'] = String(created.taskId);
+            state.vars['task.responsible'] = employee.name;
+            state.vars['task.link'] = created.taskUrl ?? '';
+            state.vars['task_error'] = 'false';
+            console.log(`[flow-engine] задача B24 #${created.taskId} создана на ${employee.name}`);
+          } catch (err) {
+            // Ошибка не должна ломать сценарий — сообщение уходит как обычно
+            console.error('[flow-engine] createTask error:', err);
+            state.vars['task.id'] = '—';
+            state.vars['task.responsible'] = '';
+            state.vars['task.link'] = '';
+            state.vars['task_error'] = 'true';
           }
         }
         const text = interpolate(node.data.text, state.vars, lastInput || undefined);

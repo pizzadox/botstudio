@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react';
 import {
   Bot,
+  Building2,
   Inbox,
   LayoutDashboard,
   LogOut,
@@ -48,6 +49,8 @@ const NAV: {
   { key: 'editor', label: 'Конструктор', icon: Workflow, hint: 'Сценарий бота на канвасе' },
   { key: 'ai', label: 'ИИ-ассистент', icon: Sparkles, hint: 'Личность ИИ и база знаний' },
   { key: 'channels', label: 'Каналы', icon: Plug, hint: 'MAX, Telegram, WhatsApp, сайт и MyTKO' },
+  // 9-a: Bitrix24 — интеграция уровня аккаунта (задачи/сотрудники/CRM); на мобиле — в «Ещё»
+  { key: 'b24', label: 'Bitrix24', icon: Building2, hint: 'Задачи, сотрудники и CRM портала', mobileInMore: true },
   { key: 'inbox', label: 'Входящие', icon: Inbox, hint: 'Диалоги с клиентами и обращения' },
   { key: 'orders', label: 'Заявки', icon: MapPin, hint: 'Заявки на карте, статусы, архив' },
   { key: 'complaints', label: 'Обращения', icon: MessageCircleWarning, hint: 'Жалобы клиентов', mobileInMore: true },

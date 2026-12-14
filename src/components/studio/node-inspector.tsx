@@ -1,7 +1,20 @@
 'use client';
 
 import type { ComponentProps } from 'react';
-import { CircleHelp, ClipboardList, MessageCircleWarning, MousePointerClick, Plus, Settings2, ShieldCheck, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  Building2,
+  CircleHelp,
+  ClipboardList,
+  MessageCircleWarning,
+  MousePointerClick,
+  Plus,
+  Settings2,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { api } from '@/lib/client-api';
 import type { ConditionOp, FlowButton, FlowNode, FlowNodeData } from '@/lib/flow-types';
 import { CONDITION_OP_LABELS, NODE_META } from '@/lib/flow-types';
 import { NODE_DARK, NODE_ICONS } from './flow-node';
@@ -73,6 +86,55 @@ function isLikelyJson(value: string): boolean {
   }
 }
 
+// ─── 9-a: Bitrix24 — справочник сотрудников для Select «Ответственный» ─────────
+
+type B24EmployeeOption = { b24UserId: number; name: string; position: string | null; pinned: boolean };
+type B24DirectoryState = { loading: boolean; connected: boolean; employees: B24EmployeeOption[] };
+
+/**
+ * 9-a: сотрудники портала (GET /api/b24/employees, pinned первыми) + факт подключения
+ * интеграции (GET /api/b24/integration — чтобы отличить «не подключено» от «справочник пуст»).
+ * Данные уровня аккаунта: грузятся один раз, когда инспектор показан для message-узла.
+ * Ошибка загрузки не тостится — секция просто покажет предупреждение о подключении.
+ */
+function useB24Directory(enabled: boolean): B24DirectoryState {
+  const [state, setState] = useState<B24DirectoryState>({ loading: true, connected: false, employees: [] });
+
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [int, emp] = await Promise.all([
+          api<{ integration: { id: string } | null }>('/api/b24/integration'),
+          api<{ employees: B24EmployeeOption[] }>('/api/b24/employees'),
+        ]);
+        if (cancelled) return;
+        setState({
+          loading: false,
+          connected: !!int.integration,
+          employees: Array.isArray(emp.employees) ? emp.employees : [],
+        });
+      } catch {
+        if (!cancelled) setState({ loading: false, connected: false, employees: [] });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled]);
+
+  return state;
+}
+
+/** 9-a: «Срок (дней)» задачи — целое 0..365; пустое поле → undefined (срока нет) */
+const clampDeadlineDays = (raw: string): number | undefined => {
+  if (raw.trim() === '') return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.min(365, Math.max(0, Math.trunc(n)));
+};
+
 export default function NodeInspector({
   node,
   onChange,
@@ -87,6 +149,16 @@ export default function NodeInspector({
   const meta = NODE_META[node.type];
   const Icon = NODE_ICONS[node.type];
   const d = node.data;
+  // 9-a: справочник Bitrix24 нужен только на message-узле (секция «Задача Bitrix24»)
+  const isMessage = node.type === 'message';
+  const b24 = useB24Directory(isMessage);
+
+  // 9-a: «Подключите Bitrix24» — инспектор не знает о навигации; тот же window-event,
+  // что bstudio:open-orders (слушатель в app-root → setView('b24')). На мобиле шит закрываем.
+  const openB24View = () => {
+    onClose();
+    window.dispatchEvent(new Event('bstudio:open-b24'));
+  };
 
   return (
     // IMP-28-FEB: корень инспектора прозрачный (стекло даёт обёртка-колонка/Sheet)
@@ -328,6 +400,159 @@ export default function NodeInspector({
             </div>
           )}
 
+          {isMessage && (
+            /* 9-a: вложенная группа «Задача Bitrix24» — стекло; идёт после блока заявки */
+            <div className="glass space-y-3 rounded-xl p-3">
+              <div className="flex items-center justify-between">
+                <Label className="flex items-center gap-1 text-sm font-medium">
+                  <Building2 className="h-3.5 w-3.5" aria-hidden /> Задача Bitrix24
+                </Label>
+                <Switch
+                  // IMP-33-01: Switch не связан с Label — aria-label = текст видимой Label
+                  aria-label="Создать задачу Bitrix24"
+                  checked={!!d.createTask}
+                  onCheckedChange={(v) => onChange({ createTask: v ? {} : undefined })}
+                />
+              </div>
+              {d.createTask && (
+                <div className="space-y-3 pt-1">
+                  {!b24.loading && !b24.connected && (
+                    <div
+                      role="status"
+                      className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+                    >
+                      Подключите Bitrix24 в разделе интеграции, чтобы выбирать ответственных.{' '}
+                      <button
+                        type="button"
+                        onClick={openB24View}
+                        className="rounded font-medium underline underline-offset-2 hover:text-amber-950 dark:hover:text-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        Открыть раздел Bitrix24
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    <Label className="text-xs font-medium text-muted-foreground">Ответственный</Label>
+                    {/* Ответственного может не быть в справочнике (сотрудник деактивирован / ещё не
+                        загружен) — тогда показываем отдельный пункт, чтобы Select не был «пустым» */}
+                    <Select
+                      value={
+                        d.createTask.responsibleId != null ? String(d.createTask.responsibleId) : 'auto'
+                      }
+                      onValueChange={(v) =>
+                        onChange({
+                          createTask: { ...d.createTask, responsibleId: v === 'auto' ? undefined : Number(v) },
+                        })
+                      }
+                    >
+                      <SelectTrigger className="h-9" aria-label="Ответственный">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="auto">Не назначен (по умолчанию)</SelectItem>
+                        {b24.employees.map((emp) => (
+                          <SelectItem key={emp.b24UserId} value={String(emp.b24UserId)}>
+                            {emp.name}
+                            {emp.position ? ` · ${emp.position}` : ''}
+                          </SelectItem>
+                        ))}
+                        {d.createTask.responsibleId != null &&
+                          !b24.employees.some((e) => e.b24UserId === d.createTask?.responsibleId) && (
+                            <SelectItem value={String(d.createTask.responsibleId)}>
+                              Сотрудник #{d.createTask.responsibleId} (нет в справочнике)
+                            </SelectItem>
+                          )}
+                      </SelectContent>
+                    </Select>
+                    {b24.loading && (
+                      <p className="text-xs text-muted-foreground" role="status">
+                        Загружаем сотрудников портала…
+                      </p>
+                    )}
+                    {!b24.loading && b24.connected && b24.employees.length === 0 && (
+                      <p className="text-xs text-muted-foreground">
+                        Справочник пуст — нажмите «Синхронизировать» в разделе Bitrix24.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label className="text-xs font-medium text-muted-foreground">Название задачи</Label>
+                    <Input
+                      className="h-9"
+                      // IMP-33-01: aria-label = текст видимой Label
+                      aria-label="Название задачи"
+                      placeholder="Перезвонить клиенту — можно {{переменные}}"
+                      value={d.createTask.title ?? ''}
+                      onChange={(e) =>
+                        onChange({ createTask: { ...d.createTask, title: e.target.value || undefined } })
+                      }
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label className="text-xs font-medium text-muted-foreground">Описание</Label>
+                    <Textarea
+                      rows={3}
+                      // IMP-33-01: aria-label = текст видимой Label
+                      aria-label="Описание задачи"
+                      placeholder="Клиент {{name}}, телефон {{phone}}. Можно {{переменные}}"
+                      value={d.createTask.description ?? ''}
+                      onChange={(e) =>
+                        onChange({ createTask: { ...d.createTask, description: e.target.value || undefined } })
+                      }
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-2">
+                      <Label className="text-xs font-medium text-muted-foreground">Приоритет</Label>
+                      <Select
+                        value={String(d.createTask.priority ?? 2)}
+                        onValueChange={(v) =>
+                          onChange({ createTask: { ...d.createTask, priority: Number(v) as 1 | 2 | 3 } })
+                        }
+                      >
+                        <SelectTrigger className="h-9" aria-label="Приоритет">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="1">Низкий</SelectItem>
+                          <SelectItem value="2">Средний</SelectItem>
+                          <SelectItem value="3">Высокий</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs font-medium text-muted-foreground">Срок (дней)</Label>
+                      <Input
+                        className="h-9"
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        max={365}
+                        step={1}
+                        // IMP-33-01: aria-label = текст видимой Label
+                        aria-label="Срок в днях"
+                        placeholder="например: 3"
+                        value={d.createTask.deadlineDays ?? ''}
+                        onChange={(e) =>
+                          onChange({ createTask: { ...d.createTask, deadlineDays: clampDeadlineDays(e.target.value) } })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-muted-foreground">
+                    После создания в тексте блока доступны {'{{task.id}}'}, {'{{task.responsible}}'} и{' '}
+                    {'{{task.link}}'}.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* IMP-25-28: редактор жалобной ветки — createComplaint на message-узле */}
           {node.type === 'message' && (
             /* IMP-28-FEB: вложенная группа «Создать жалобу» — стекло */
@@ -487,7 +712,11 @@ export default function NodeInspector({
                 </Label>
                 <Select
                   value={d.validate ?? 'none'}
-                  onValueChange={(v) => onChange({ validate: v === 'none' ? undefined : (v as 'phone' | 'address') })}
+                  onValueChange={(v) => {
+                    const validate = v === 'none' ? undefined : (v as 'phone' | 'address');
+                    // 9-a: поиск клиента в CRM привязан к телефону — при другой проверке флаг снимаем
+                    onChange(validate === 'phone' ? { validate } : { validate, lookupB24: undefined });
+                  }}
                 >
                   <SelectTrigger id="insp-validate" className="h-9 w-full">
                     <SelectValue />
@@ -501,6 +730,27 @@ export default function NodeInspector({
                 <p className="text-xs text-muted-foreground">
                   При ошибке бот переспросит. Пользователь может написать «пропустить».
                 </p>
+                {/* 9-a: поиск клиента в CRM — только для вопроса-телефона (bordered-ряд как «Экипаж автоматически»:
+                    тач ≥44px на мобиле). После ответа заполняет {{b24.contact_name}} и {{b24.company}}. */}
+                {d.validate === 'phone' && (
+                  <div className="flex items-center justify-between rounded-lg border p-3">
+                    <div className="min-w-0">
+                      <Label htmlFor="insp-lookup-b24" className="text-sm">
+                        Искать клиента в Bitrix24 CRM
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        После телефона ищет контакт в CRM и заполняет {'{{b24.contact_name}}'} и{' '}
+                        {'{{b24.company}}'}
+                      </p>
+                    </div>
+                    <Switch
+                      id="insp-lookup-b24"
+                      aria-label="Искать клиента в Bitrix24 CRM"
+                      checked={d.lookupB24 === true}
+                      onCheckedChange={(v) => onChange({ lookupB24: v ? true : undefined })}
+                    />
+                  </div>
+                )}
               </div>
             </div>
           )}

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
+  Building2,
   Eye,
   EyeOff,
   Inbox,
@@ -60,6 +61,7 @@ import InboxView from './inbox-view';
 import OrdersView from './orders-view';
 import ComplaintsView from './complaints-view';
 import AreasView from './areas-view';
+import B24View from './b24-view';
 
 // IMP-23-TAB-01: форма ответа /api/notifications живёт в studio-types
 // (NotificationDto) — полю complaints верит бейдж вкладки «Обращения».
@@ -101,6 +103,7 @@ const ALL_VIEWS: ViewKey[] = [
   'editor',
   'ai',
   'channels',
+  'b24',
   'inbox',
   'orders',
   'complaints',
@@ -129,6 +132,8 @@ const PALETTE_VIEWS: { key: ViewKey; label: string; icon: typeof LayoutDashboard
   { key: 'editor', label: 'Конструктор', icon: Workflow },
   { key: 'ai', label: 'ИИ-ассистент', icon: Sparkles },
   { key: 'channels', label: 'Каналы', icon: Plug },
+  // 9-a: Bitrix24 — уровень аккаунта, бот не нужен (в BOT_VIEWS не добавляем)
+  { key: 'b24', label: 'Bitrix24', icon: Building2 },
   { key: 'inbox', label: 'Входящие', icon: Inbox },
   { key: 'orders', label: 'Заявки', icon: MapPin },
   // IMP-23-TAB-02: новые разделы в палитре команд
@@ -822,6 +827,14 @@ export default function AppRoot() {
     return () => window.removeEventListener('bstudio:open-orders', onOpenOrders);
   }, []);
 
+  // 9-a: «Подключите Bitrix24» из инспектора узла → раздел интеграции
+  // (инспектор не знает о навигации — тот же window-event паттерн, что bstudio:open-orders)
+  useEffect(() => {
+    const onOpenB24 = () => setView('b24');
+    window.addEventListener('bstudio:open-b24', onOpenB24);
+    return () => window.removeEventListener('bstudio:open-b24', onOpenB24);
+  }, []);
+
   // IMP-26-06: «Показать на карте» из реестра КП (areas-view диспатчит
   // bstudio:kp-focus с полным AreaItem) → раздел «Заявки»: карта + карточка КП.
   // Объект копируется — повторный клик по той же КП даёт новый detail и
@@ -1043,7 +1056,10 @@ export default function AppRoot() {
       {view === 'areas' && currentBot && (
         <AreasView key={currentBot.id} botId={currentBot.id} onBack={goDashboard} />
       )}
-      {(view !== 'dashboard' && !currentBot) && (
+      {/* 9-a: Bitrix24 — интеграция уровня аккаунта, работает без выбранного бота */}
+      {view === 'b24' && <B24View onBack={goDashboard} />}
+      {/* 9-a: b24 не требует бота — из «Бот не выбран» исключён */}
+      {view !== 'dashboard' && view !== 'b24' && !currentBot && (
         <section className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
             <Bot className="h-6 w-6" aria-hidden="true" />
