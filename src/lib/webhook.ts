@@ -22,6 +22,15 @@ export interface InboundMessage {
   text: string;
   contact?: string;
   /**
+   * Предзаполненные данные клиента с сайта (например, телефон залогиненного
+   * посетителя из URL виджета). При первом входе движок использует их до
+   * вопросов intake: телефон сверяется с CRM Bitrix24, совпадение → данные
+   * контакта подтягиваются в переменные беседы.
+   */
+  prefillPhone?: string;
+  prefillName?: string;
+  prefillEmail?: string;
+  /**
    * Уникальный ключ входящего сообщения мессенджера (mid / callback_id).
    * Если сообщение с таким ключом уже обработано — повтор не приводит
    * к новому ответу бота (защита от дублей).
@@ -296,6 +305,9 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
           externalId,
           externalUserId: msg.externalUserId ?? null,
           contact: msg.contact ?? null,
+          // Prefill с сайта: телефон/почта сразу в карточке диалога
+          ...(msg.prefillPhone ? { clientPhone: msg.prefillPhone } : {}),
+          ...(msg.prefillEmail ? { clientEmail: msg.prefillEmail } : {}),
         },
       });
     } catch (e) {
@@ -323,6 +335,21 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
     const conv = await db.conversation.findUnique({ where: { id: convId } });
     if (!conv) return { ok: false, error: 'conversation_not_found' };
     conversation = conv;
+
+    // Prefill с сайта для существующего диалога: дописываем телефон/почту,
+    // если ещё не известны (сайт узнал клиента позже первого визита)
+    if (msg.prefillPhone && !conv.clientPhone) {
+      const upd = await db.conversation
+        .update({ where: { id: conv.id }, data: { clientPhone: msg.prefillPhone } })
+        .catch(() => null);
+      if (upd) conversation = upd;
+    }
+    if (msg.prefillEmail && !conversation.clientEmail) {
+      const upd = await db.conversation
+        .update({ where: { id: conv.id }, data: { clientEmail: msg.prefillEmail } })
+        .catch(() => null);
+      if (upd) conversation = upd;
+    }
 
     // ─── Системный триггер старта: приветствие сразу при открытии чата ────────
     // Идемпотентность: диалог, где уже есть сообщения (пользователь уже общался
@@ -573,6 +600,11 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
           conversationId: conv.id,
           externalUserId: conv.externalUserId,
           intake: parseIntakeConfig(channel.bot.intakeConfig),
+          prefill: {
+            phone: msg.prefillPhone || conv.clientPhone || undefined,
+            name: msg.prefillName || undefined,
+            email: msg.prefillEmail || conv.clientEmail || undefined,
+          },
         });
         for (const m of result.messages)
           messages.push({ text: m.text, buttons: m.buttons, nodeId: m.nodeId }); // IMP-25-11
@@ -783,6 +815,11 @@ export async function processInbound(channelId: string, msg: InboundMessage): Pr
         conversationId: conv.id,
         externalUserId: conv.externalUserId,
         intake: parseIntakeConfig(channel.bot.intakeConfig),
+        prefill: {
+          phone: msg.prefillPhone || conv.clientPhone || undefined,
+          name: msg.prefillName || undefined,
+          email: msg.prefillEmail || conv.clientEmail || undefined,
+        },
       });
       for (const m of result.messages)
         messages.push({ text: m.text, buttons: m.buttons, nodeId: m.nodeId }); // IMP-25-11

@@ -129,6 +129,33 @@ const WIDGET_HTML = `<!doctype html>
   var pollTimer = null;
   var startTried = false;     // приветствие-старт запрашивается один раз за загрузку страницы
 
+  // Prefill: сайт может передать данные посетителя в URL виджета
+  // (/w/<secret>?phone=+7900...&name=...&email=...). Отправляются с каждым
+  // POST — при первом входе движок сверит телефон с CRM Bitrix24 и при
+  // совпадении подтянет данные клиента в беседу (без лишних вопросов).
+  var PREFILL = (function () {
+    var out = {};
+    try {
+      var qp = new URLSearchParams(window.location.search);
+      var phone = (qp.get('phone') || '').trim();
+      var digits = phone.replace(/[^0-9]/g, '');
+      if (digits.length === 10 || digits.length === 11) out.phone = phone.slice(0, 20);
+      var nm = (qp.get('name') || '').trim();
+      if (nm) out.name = nm.slice(0, 100);
+      var em = (qp.get('email') || '').trim();
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) out.email = em.slice(0, 120);
+    } catch (e) {}
+    return out;
+  })();
+  function prefillBody() {
+    // доп. поля для POST-тела — только заполненные
+    var b = {};
+    if (PREFILL.phone) b.phone = PREFILL.phone;
+    if (PREFILL.name) b.name = PREFILL.name;
+    if (PREFILL.email) b.email = PREFILL.email;
+    return b;
+  }
+
   function lsGet(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { window.localStorage.setItem(k, v); } catch (e) {} }
 
@@ -247,7 +274,16 @@ const WIDGET_HTML = `<!doctype html>
       }
       msgs.appendChild(wrap);
     }
-    if (nearBottom || forceScroll) msgs.scrollTop = msgs.scrollHeight;
+    if (nearBottom || forceScroll) {
+      // Скролл вниз: синхронно + два rAF — layout пузырей/чипов (в т.ч. шрифты,
+      // перенос строк) может увеличить высоту ленты уже после первого кадра;
+      // одиночное присваивание иногда опережало layout и скролл «не доезжал».
+      msgs.scrollTop = msgs.scrollHeight;
+      requestAnimationFrame(function () {
+        msgs.scrollTop = msgs.scrollHeight;
+        requestAnimationFrame(function () { msgs.scrollTop = msgs.scrollHeight; });
+      });
+    }
   }
 
   function setStatus(state) {
@@ -339,7 +375,7 @@ const WIDGET_HTML = `<!doctype html>
       var res = await fetch('/api/webhook/demo/' + encodeURIComponent(SECRET), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: text, conversationId: convId || undefined, visitorId: visitorId || undefined }),
+        body: JSON.stringify(Object.assign({ text: text, conversationId: convId || undefined, visitorId: visitorId || undefined }, prefillBody())),
         signal: ctrl ? ctrl.signal : undefined
       });
       var d = {};
@@ -390,7 +426,7 @@ const WIDGET_HTML = `<!doctype html>
       var res = await fetch('/api/webhook/demo/' + encodeURIComponent(SECRET), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ start: true, conversationId: convId || undefined, visitorId: visitorId || undefined })
+        body: JSON.stringify(Object.assign({ start: true, conversationId: convId || undefined, visitorId: visitorId || undefined }, prefillBody()))
       });
       var d = {};
       try { d = await res.json(); } catch (e) { d = {}; }

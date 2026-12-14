@@ -75,6 +75,22 @@ export async function POST(req: NextRequest, { params }: Params) {
     const visitorId = body.visitorId ? String(body.visitorId).slice(0, 64) : undefined;
     const externalUserId = visitorId ? `web:${visitorId}` : undefined;
 
+    // Prefill: сайт может передать данные посетителя (телефон/имя/почту —
+    // например, залогиненного клиента). При первом входе движок использует
+    // телефон для опознания в CRM Bitrix24 до вопросов intake. Нормализация
+    // не нужна: isValidPhone в движке принимает 10–11 цифр, поиск в B24
+    // сам перебирает варианты +7/8/10 цифр.
+    const rawPhone = typeof body.phone === 'string' ? body.phone : '';
+    const digits = rawPhone.replace(/\D/g, '');
+    const prefillPhone =
+      digits.length === 10 || digits.length === 11 ? rawPhone.trim().slice(0, 20) : undefined;
+    const prefillName =
+      typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 100) : undefined;
+    const prefillEmail =
+      typeof body.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email.trim())
+        ? body.email.trim().slice(0, 120)
+        : undefined;
+
     const result = await processInbound(channel.id, {
       conversationId,
       externalId: conversationId ?? externalUserId ?? crypto.randomBytes(12).toString('hex'),
@@ -82,6 +98,9 @@ export async function POST(req: NextRequest, { params }: Params) {
       text: isStart ? '/start' : text,
       contact: 'Гость сайта',
       trigger: isStart,
+      prefillPhone,
+      prefillName,
+      prefillEmail,
     });
 
     if (!result.ok) {
